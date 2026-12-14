@@ -113,21 +113,28 @@ export const LANGS:[string,string][] = [
     ["zu", "Zulu"],
 ];
 
-let identifier:LanguageIdentifier;
+let identifierPromise: Promise<LanguageIdentifier> | undefined;
+
 export async function detectLanguage(text: string): Promise<string> {
-    if(!identifier) {
-        let CldFactory = await loadModule();
-        identifier = CldFactory.create(0, 1000);
+    if (!identifierPromise) {
+        const loading = loadModule().then(factory => factory.create(0, 1000));
+        identifierPromise = loading;
+        loading.catch(() => {
+            if (identifierPromise === loading) {
+                identifierPromise = undefined;
+            }
+        });
     }
-    // Probing languages with cld3 library
+    const identifier = await identifierPromise;
     const result = identifier.findLanguage(text);
     return convertLang(result.language);
 }
 
-export function disposeIdentifier() {
-    if(identifier) {
-        identifier.dispose();
-    }
+export async function disposeIdentifier() {
+    const pending = identifierPromise;
+    identifierPromise = undefined;
+    const identifier = await pending;
+    identifier?.dispose();
 }
 
 function convertLang( src:string ):string{
