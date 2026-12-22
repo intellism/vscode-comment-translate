@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a reproducible problem in Comment Translate
+body:
+  - type: markdown
+    attributes:
+      value: Search for related issues first. Use synthetic text and remove tokens, request URLs, personal paths and private code.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include VS Code and extension versions, OS, local or remote workspace, file language, translation provider and relevant settings.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Give a small sample, the action or command and how often the issue occurs.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+      description: Mention any changes to the original document. Include sanitized logs or screenshots if helpful.
+    validations:
+      required: true

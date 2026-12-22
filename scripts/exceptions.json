@@ -1,0 +1,21 @@
+{
+    "importsOfEntryPoint": [
+        "src/command/changeTargetLanguage.ts",
+        "src/command/file.ts",
+        "src/command/replaceSelections.ts",
+        "src/command/select.ts",
+        "src/languageFeature/commentDecoration.ts",
+        "src/languageFeature/hover.ts",
+        "src/syntax/Comment.ts",
+        "src/util/ext.ts"
+    ],
+    "missingTranslations": {
+        "commentTranslate.command.openDocumentBrowseMode": ["de", "es", "fr", "it", "jp", "ko", "ru"],
+        "commentTranslate.command.closeDocumentBrowseMode": ["de", "es", "fr", "it", "jp", "ko", "ru"],
+        "commentTranslate.configuration.sourceLanguage": ["de", "it", "jp", "ko", "ru"],
+        "commentTranslate.configuration.markdownScopeFallback": ["de", "es", "fr", "it", "jp", "ko", "ru"]
+    },
+    "pendingTests": [
+        "test/non-extension/syntax/commentParse.test.ts > CommentParse XML Documents should be parsed string correctly:【xml】"
+    ]
+}

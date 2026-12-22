@@ -1,0 +1,22 @@
+name: Feature request
+description: Propose an improvement to Comment Translate
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the workflow and what makes it hard today. Use public or synthetic examples.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would success look like?
+      description: Give a concrete example of the expected behavior and anything that should remain unchanged.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Existing alternatives or related issues
+      description: Include any current workaround and its limitations.
