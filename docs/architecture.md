@@ -15,3 +15,19 @@
 - [Exceptions](../scripts/exceptions.json) identify individual imports, locale/key pairs and skipped cases inherited from the original code. Delete each entry with its fix. Replacing one problem with another or leaving a stale entry fails CI. Explain the reason, owner and removal condition for any proposed exception.
 
 Review computed dependencies, asynchronous edits, privacy and actual command activation separately. Static checks cannot establish runtime behavior.
+
+## Desktop acceptance boundary
+
+The [Checks workflow](../.github/workflows/pr.yml) passes a verified production VSIX to a fresh desktop job. The job checks its SHA-256 before installing it. The runner and test-only translation source live under `test/host/` and must stay out of the package. A separate profile, extensions directory and synthetic workspace protect the editor state. Use disposable hosted runners without personal credentials or publishing access for external contributions.
+
+Pull requests and pushes to master exercise the installed extension on Linux. For a targeted replay, choose a reviewed workflow revision and supply a full candidate SHA and suite to `workflow_dispatch`. The workflow revision supplies the test driver. The candidate supplies the build, checks and VSIX. This allows the same driver to test an older base and a proposed merge without changing the contributor's branch. A dispatch is evidence for that pair of commits, not a native check on another PR.
+
+| Suite | Evidence |
+| --- | --- |
+| `smoke` | Installed package starts and handles the basic editor workflow |
+| `316` | Windows and Linux Markdown preview with CRLF fences |
+| `319` | Protected links, inline HTML and dollar sequences in Markdown |
+| `328` | Language detection during cold and warm hover |
+| `all` | All three targeted scenarios, including Windows for 316 |
+
+For each comparison, verify the current base and head against the parents of the proposed merge. Run the affected suite on both revisions. A negative control should fail with the specific regression in `report.json`. A missing report, installation error or timeout is inconclusive. Keep the candidate identity, report and applicable preview screenshot with the review. Reassess after either side changes. Live translation services require separate validation.

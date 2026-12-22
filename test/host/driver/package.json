@@ -1,0 +1,21 @@
+{
+  "name": "host-driver",
+  "publisher": "ct-acceptance",
+  "version": "1.0.0",
+  "engines": {
+    "vscode": "^1.92.0"
+  },
+  "main": "./provider.js",
+  "activationEvents": [
+    "*"
+  ],
+  "contributes": {
+    "translates": [
+      {
+        "translate": "local",
+        "title": "Isolated local translation"
+      }
+    ],
+    "markdown.markdownItPlugins": true
+  }
+}
