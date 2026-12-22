@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const words = new Map([
     ['Before', 'Translated before'], ['After', 'Translated after'],
     ['t', 'T'], [':', '：'], ['See ', 'View '], ['guide', 'Guide'],
-    ['cash', "Value $& $$ $' $`"], ['First batch', 'Batch one'], ['Last batch', 'Batch two']
+    ['cash', 'Value $& $$ '], ['First batch', 'Batch one'], ['literal', "Literal $& $$ $' $` end"]
 ]);
 
 function translate(text) {
@@ -20,34 +20,33 @@ const fence = ['Before', '```js', 'CODE_ONLY_316', '```', 'After'];
 const inline = [
     '[t](https://example.org/a):',
     'See <a href="https://example.org/h">guide</a>:',
-    'cash`KEEP`', 'echo`X`echo', 'First batch', 'Last batch'
+    'cash`KEEP`', 'echo`X`echo', 'First batch', '', 'literal'
 ];
 const expectedInline = [
     '[T](https://example.org/a)：',
     'View <a href="https://example.org/h">Guide</a>：',
-    "Value $& $$ $' $``KEEP`", 'echoA`X`echoB', 'Batch one', 'Batch two'
+    'Value $& $$ `KEEP`', 'echoA`X`echoB', 'Batch one', '', "Literal $& $$ $' $` end"
 ];
 // Exact signatures observed on the trusted baseline. Unknown corruption is a test error.
 const brokenInline = [
     '[T](https：//example.org/a):',
     'View <a href="https：//example.org/h">Guide</a>:',
-    'Value cash $ `KEEP` `KEEP`', 'echoBA`X`echo', 'Batch one', 'Batch two'
+    'Value cash $ `KEEP`', 'echoBA`X`echo', 'Batch one', '', 'Literal literal $   end'
 ];
 
-function checkInline({ requests, final, intermediate }) {
-    assert.deepEqual(requests, ['t\n:\nSee \nguide\n:\ncash\necho\necho\nFirst batch', 'Last batch']);
-    const lines = final.split('\n');
-    const broken = [];
-    assert.equal(lines.length, expectedInline.length);
-    lines.forEach((line, i) => {
-        if (line !== expectedInline[i]) {
-            assert.equal(line, brokenInline[i], 'unrecognized inline output on line ' + (i + 1));
-            broken.push(i + 1);
-        }
-    });
+function checkInline({ requests, loading, final, intermediate, rendered }) {
+    assert.deepEqual(requests, ['t\n:\nSee \nguide\n:\ncash\necho\necho\nFirst batch', 'literal']);
+    assert.ok(loading.includes('class="ct-loading"'));
+    const broken = final === brokenInline.join('\n');
+    const lines = broken ? brokenInline : expectedInline;
+    assert.equal(final, lines.join('\n'));
     assert.ok(intermediate.endsWith(lines.slice(0, 5).join('\n') +
-        '\nLast batch <span class="ct-loading"></span>'), 'missing progressive first batch');
-    return broken.length ? 'REGRESSION_319_INLINE' : null;
+        '\n\nliteral <span class="ct-loading"></span>'), 'missing progressive first batch');
+    // Check the semantics seen by the built-in preview, independently of the virtual text.
+    assert.deepEqual(rendered.code, ['KEEP', 'X']);
+    assert.deepEqual(rendered.links, [broken ? 'https：//example.org/a' : 'https://example.org/a']);
+    assert.deepEqual(rendered.html, [broken ? 'https：//example.org/h' : 'https://example.org/h']);
+    return broken ? 'REGRESSION_319_INLINE' : null;
 }
 
 function checkFence({ requests, loading, final }, crlf) {

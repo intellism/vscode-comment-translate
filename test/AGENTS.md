@@ -20,3 +20,9 @@ Exercise the public behavior at the least expensive layer that can reveal the fa
 4. Does a real runner collect this file and execute this case? Record skips and any missing runner. A log line alone cannot prove success.
 
 Keep test-only providers outside the shipped extension. Redact screenshots and logs. Clean up only processes and directories created by this run.
+
+## Desktop suites
+
+Follow [installed VSIX acceptance](../docs/testing.md#installed-vsix-acceptance). Keep the standalone driver and its dependency lock under `test/host/`. Use ordinary JavaScript filenames so the Jest inventory stays separate. Load only the driver as a development extension. Exercise the installed package through public VS Code APIs and replace only the external translation service. Verify requests, output, disk bytes, editor text and dirty state. Never capture a personal desktop.
+
+Run each targeted suite on the baseline and candidate in independent profiles. Reserve exit 2 for a recognized regression with all controls intact. A missing probe, timeout, startup failure or unrelated assertion invalidates the comparison. Record both revisions, the actual tested tree, package digest and any evidence gaps.

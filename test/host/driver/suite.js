@@ -6,6 +6,7 @@ const { createHash } = require('node:crypto');
 const vscode = require('vscode');
 const { commands, workspace, window, languages } = vscode;
 const { fence, inline, checkFence, checkInline, checkLoads } = require('./cases');
+const { realPath, cld3Digest, paragraphs } = require('./evidence');
 const previewCommand = 'commentTranslate.openMarkdownTranslatePreview';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const lf = text => text.replace(/\r\n?/g, '\n');
@@ -24,10 +25,10 @@ async function until(description, read) {
 async function installed(config, record) {
     const extension = vscode.extensions.getExtension(config.id);
     assert.ok(extension && extension.id === config.id, 'installed extension not found');
-    const directory = fs.realpathSync(extension.extensionPath);
-    assert.equal(path.dirname(directory), fs.realpathSync(config.extensions));
+    const directory = realPath(extension.extensionPath);
+    assert.equal(path.dirname(directory), realPath(config.extensions));
     const entry = path.join(directory, 'dist', 'extension.js');
-    assert.equal(fs.realpathSync(entry), entry);
+    assert.equal(realPath(entry), entry);
     const manifest = extension.packageJSON;
     record.installed = {
         id: extension.id, path: directory, version: manifest.version, entrySha256: digest(fs.readFileSync(entry))
@@ -77,11 +78,12 @@ async function withSource(config, record, name, text, exercise) {
 // cld3-asm 4.0.0 embeds the same WASM in its Node and browser loaders.
 // Count only these bytes, never unrelated instantiations such as Oniguruma.
 function observeCld3(record) {
-    const sha = 'fbbc082e3b310b7e25749866ab47e4537f653a85c8d0957bb38a90a150e76641';
+    const sha = cld3Digest;
     const original = WebAssembly.instantiate;
     const probe = record.wasm = { sha256: sha, starts: 0, completed: 0, beforeFirstCompletion: 0 };
     WebAssembly.instantiate = function (bytes, ...args) {
-        const match = bytes?.byteLength === 744144 && digest(bytes) === sha;
+        const match = bytes?.byteLength === 744144 &&
+            digest(new Uint8Array(bytes.buffer ?? bytes, bytes.byteOffset ?? 0, bytes.byteLength)) === sha;
         if (match) {
             probe.starts++;
             if (!probe.completed) probe.beforeFirstCompletion++;
@@ -99,8 +101,7 @@ async function hover(document, provider, record, count) {
     const runs = record.hover = [];
     try {
         for (const round of count === 64 ? ['cold', 'warm'] : ['smoke']) {
-            const lines = Array.from({ length: count }, (_, i) =>
-                'Read the full description for the ' + round + ' sample number ' + (101 + i) + '.');
+            const lines = paragraphs(round);
             const diagnostic = new vscode.Diagnostic(range, lines.join('\n\n'));
             diagnostic.source = 'ct-host';
             collection.set(document.uri, [diagnostic]);
@@ -138,7 +139,7 @@ async function preview(document, provider, config, record) {
     const offset = provider.requests.length;
     const first = Promise.withResolvers();
     const second = Promise.withResolvers();
-    provider.hold(text => text === 'Last batch' ? second.promise : first.promise);
+    provider.hold(text => text === 'literal' ? second.promise : first.promise);
     try {
         await window.showTextDocument(document, { preview: false });
         assert.equal(window.activeTextEditor.document, document);
@@ -154,7 +155,7 @@ async function preview(document, provider, config, record) {
         first.resolve();
         if (isInline) {
             await until('first translated batch', () => snapshot().includes('Batch one') &&
-                provider.requests.some(r => r.text === 'Last batch'));
+                provider.requests.some(r => r.text === 'literal'));
             view.intermediate = snapshot();
         }
         second.resolve();
@@ -166,10 +167,13 @@ async function preview(document, provider, config, record) {
         view.rawSha256 = digest(raw);
         assert.equal(lf(raw.toString()), view.final);
         view.requests = provider.requests.slice(offset).map(r => r.text);
+        if (isInline || config.capture) {
+            view.rendered = await until('final Markdown tokens', () =>
+                provider.renders.find(render => lf(render.text).trimEnd() === view.final));
+        }
         const code = isInline ? checkInline(view) : checkFence(view, config.phase === '316');
         if (config.capture) {
-            await until('Markdown renderer and visible preview tab', () =>
-                provider.renders.some(text => lf(text).trimEnd() === view.final) &&
+            await until('visible preview tab', () =>
                 window.tabGroups.all.some(group => group.activeTab?.input instanceof vscode.TabInputWebview));
             // Allow the webview to paint after the renderer has seen the completed document.
             await delay(1500);
@@ -191,7 +195,7 @@ exports.run = async () => {
     try {
         assert.equal(vscode.version, config.desktop);
         assert.equal(workspace.workspaceFolders.length, 1);
-        assert.equal(fs.realpathSync(workspace.workspaceFolders[0].uri.fsPath), fs.realpathSync(config.workspace));
+        assert.equal(realPath(workspace.workspaceFolders[0].uri.fsPath), realPath(config.workspace));
         const provider = await installed(config, record);
         assert.equal(provider.requests.length, 0);
         let regression = null;

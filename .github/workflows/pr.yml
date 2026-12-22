@@ -1,4 +1,5 @@
 name: Checks
+run-name: ${{ inputs.revision && format('VSIX {0} · {1}', inputs.suite, inputs.revision) || github.event.pull_request.title || github.ref_name }}
 
 on:
   pull_request:
@@ -123,7 +124,11 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund --prefix test/host
       - name: Ensure screenshot support on the virtual display
         if: runner.os == 'Linux' && (matrix.suite == '316' || matrix.suite == '319')
-        run: command -v import || (sudo apt-get update && sudo apt-get install -y imagemagick)
+        run: |
+          if ! command -v import; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install --no-install-recommends -y imagemagick
+          fi
       - name: Exercise the installed package
         env:
           CT_REVISION: ${{ needs.build.outputs.revision }}
