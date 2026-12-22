@@ -125,10 +125,17 @@ jobs:
       - name: Ensure screenshot support on the virtual display
         if: runner.os == 'Linux' && (matrix.suite == '316' || matrix.suite == '319')
         run: |
-          if ! command -v import; then
-            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
-            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install --no-install-recommends -y imagemagick
+          # The preview includes full-width punctuation. Missing glyphs hide rendering errors.
+          packages=()
+          if ! command -v import; then packages+=(imagemagick); fi
+          if ! dpkg-query -W -f='${Status}' fonts-noto-cjk 2>/dev/null | grep -q 'install ok installed'; then
+            packages+=(fonts-noto-cjk)
           fi
+          if (( ${#packages[@]} )); then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install --no-install-recommends -y "${packages[@]}"
+          fi
+          test -n "$(fc-list :charset=ff1a family)"
       - name: Exercise the installed package
         env:
           CT_REVISION: ${{ needs.build.outputs.revision }}
