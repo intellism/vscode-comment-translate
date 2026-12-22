@@ -83,8 +83,19 @@ function verifyWorkflow(workflows) {
     const jobs = Object.values(workflows).flatMap(item => Object.entries(item.jobs));
     const name = 'Comment Translate / verify';
     assert.equal(jobs.filter(([id, job]) => (job.name || id) === name).length, 1, 'unique required check');
-    const job = workflow.jobs.verify;
-    assert.equal(job.name, name);
+    const { build: job, verify } = workflow.jobs;
+    assert.equal(verify.name, name);
+    assert.deepEqual(verify.needs, ['build', 'host']);
+    assert.equal(verify.if, 'always()');
+    assert.equal(verify['continue-on-error'], undefined, 'required job must block');
+    assert.deepEqual(verify.permissions || workflow.permissions, workflow.permissions, 'verify permissions');
+    assert.equal(verify.steps.length, 1);
+    const final = verify.steps[0];
+    assert.equal(final.if, undefined);
+    assert.equal(final['continue-on-error'], undefined);
+    assert.deepEqual(final.env, { BUILD: '${{ needs.build.result }}', HOST: '${{ needs.host.result }}' });
+    assert.ok(final.run.trim().endsWith('test "$BUILD" = success && test "$HOST" = success'));
+    assert.equal(job.name, 'Comment Translate / build');
     assert.equal(job.if, undefined);
     assert.equal(job['continue-on-error'], undefined, 'required job must block');
     assert.deepEqual(workflow.permissions, { contents: 'read' });
@@ -138,4 +149,69 @@ test('a duplicate check name or a non-blocking job is rejected', () => {
     assert.throws(() => verifyWorkflow({ ...copy, duplicate: copy['.github/workflows/pr.yml'] }), /unique required check/);
     copy['.github/workflows/pr.yml'].jobs.verify['continue-on-error'] = true;
     assert.throws(() => verifyWorkflow(copy), /required job must block/);
+});
+
+const { checkReport } = require('./run-host');
+
+test('desktop evidence must match this scenario and the process result', () => {
+    const identity = { sha256: 'a'.repeat(64), revision: 'b'.repeat(40), tree: 'c'.repeat(40) };
+    const artifact = { id: 'intellsmi.comment-translate', version: '3.1.0', entrySha256: 'd'.repeat(64) };
+    const pass = {
+        suite: '316', passed: true, code: 'PASS', status: 'passed', exitCode: 0, ...artifact,
+        vsixSha256: identity.sha256, checkout: identity.revision, tree: identity.tree,
+        runId: 'attempt', desktop: '1.150.0', phases: ['lf', '316'].map(phase => ({
+            phase, runId: 'attempt', host: '1.150.0', code: 'PASS',
+            installed: { ...artifact, active: true, path: '/profile/extensions/example' },
+            requests: [{ text: 'Before' }], sources: [{ unchanged: true }]
+        }))
+    };
+    checkReport(pass, '316', 0, identity);
+    for (const patch of [
+        { phases: [] }, { phases: [pass.phases[1]] }, { vsixSha256: 'different' }, { id: 'wrong' },
+        { suite: 'smoke' }, { passed: false }, { status: 'skipped' },
+        { code: 'REGRESSION_316_CRLF_FENCE' }, { exitCode: undefined }
+    ]) {
+        assert.throws(() => checkReport({ ...pass, ...patch }, '316', 0, identity));
+    }
+    for (const code of [1, 2, null]) {
+        assert.throws(() => checkReport({ ...pass, exitCode: code }, '316', code, identity));
+    }
+});
+
+function checkHostJob(workflow) {
+    const { build, host } = workflow.jobs;
+    assert.equal(host.needs, 'build');
+    assert.match(host.strategy.matrix.include, /"suite":"316","os":"windows-latest"/);
+    assert.equal(host.steps[0].with.ref, '${{ github.sha }}');
+    assert.equal(host.steps.at(-1).if, 'always()');
+    assert.equal(host.steps.at(-1).with['if-no-files-found'], 'error');
+    assert.equal(host.if, undefined);
+    assert.equal(host['continue-on-error'], undefined);
+    assert.deepEqual(host.permissions || workflow.permissions, { contents: 'read' });
+    for (const step of host.steps) assert.equal(step['continue-on-error'], undefined);
+    const upload = build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+    const download = host.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
+    assert.equal(upload.with.name, 'checked-vsix');
+    assert.equal(download.with.name, upload.with.name);
+    const run = host.steps.find(step => step.run === 'node scripts/run-host.js');
+    assert.ok(run && !('if' in run), 'missing or conditional desktop runner');
+    assert.equal(run.env.CT_SHA256, '${{ needs.build.outputs.digest }}');
+    assert.equal(run.env.CT_REVISION, '${{ needs.build.outputs.revision }}');
+    assert.equal(run.env.CT_SUITE, '${{ matrix.suite }}');
+}
+
+test('the desktop job must consume the checked VSIX and block on failure', () => {
+    const copy = structuredClone(workflows['.github/workflows/pr.yml']);
+    checkHostJob(copy);
+    copy.jobs.host.steps.find(step => step.run === 'node scripts/run-host.js').if = 'false';
+    assert.throws(() => checkHostJob(copy), /desktop runner/);
+    for (const change of [
+        job => { job.strategy.matrix.include = '[]'; },
+        job => { delete job.steps.at(-1).if; },
+        job => { job.steps[0].with.ref = '${{ inputs.revision }}'; }
+    ]) {
+        const broken = structuredClone(workflows['.github/workflows/pr.yml']);
+        change(broken.jobs.host);
+        assert.throws(() => checkHostJob(broken));
+    }
 });

@@ -32,4 +32,36 @@ The archive check compares the VSIX file list against the expected entry point, 
 
 [Comment Translate / verify](../.github/workflows/pr.yml) runs the same checks and package inspection for drafts, ready PRs and pushes to `master`. It records the tested checkout and separately identifies the submitted head. Recheck after updates. Report the initial failure if a retry passes.
 
-This job does not install or publish the extension. For editor behavior, use a fresh profile, isolated workspace and controlled translation source. Install the actual VSIX, record its ID, version and path, and exercise the affected command. Check the source diff and undo behavior for edits. Include redacted screenshots for rendering claims. Report any host or live-provider checks that were omitted. See [test guidance](../test/AGENTS.md).
+The package check inspects the archive. The separate [desktop job](architecture.md#desktop-acceptance-boundary) exercises the installed extension. Neither publishes it.
+
+## Installed VSIX acceptance
+
+Use a disposable CI machine with Node 24.13.0, no personal data, credentials or publishing access. Treat a VSIX as executable code. Test external contributions only in an isolated job. Run from the trusted driver checkout, with an absolute package path and a new output directory per invocation.
+
+```sh
+npm ci --ignore-scripts --prefix test/host
+xvfb-run -a node test/host/run.js --vsix "$RUNNER_TEMP/input/comment-translate.vsix" --suite smoke --out "$RUNNER_TEMP/smoke"
+CT_CAPTURE_DESKTOP=1 xvfb-run -a node test/host/run.js --vsix "$RUNNER_TEMP/input/comment-translate.vsix" --suite 319 --out "$RUNNER_TEMP/inline"
+```
+
+On Windows use a desktop runner and omit Xvfb and capture.
+
+```powershell
+npm ci --ignore-scripts --prefix test/host
+node test/host/run.js --vsix "$env:RUNNER_TEMP\input\comment-translate.vsix" --suite 316 --out "$env:RUNNER_TEMP\fences"
+```
+
+The runner downloads VS Code Desktop 1.150.0 with `@vscode/test-electron`. Set `CT_VSCODE_VERSION` to an exact stable release to test another version. It installs the VSIX with the desktop CLI and gives each phase a new profile, extensions directory and synthetic workspace. Only the test driver is loaded in development mode. Its `contributes.translates` service registers through `extendTranslate`. The suite waits for selection of this local source before requesting translations.
+
+| Suite | Required observations | Known regression code |
+| --- | --- | --- |
+| `smoke` | Installed identity, entry digest, activation, command registration, translated diagnostic hover and LF preview | None |
+| `316` | LF control followed by an isolated CRLF run. Check actual EOL, loading indicators, entire translated document and requests for fenced code | `REGRESSION_316_CRLF_FENCE` |
+| `319` | Check both batches and the renderer tokens for Markdown and HTML destinations and inline code. Exercise repeated text and keep the literal dollar-backtick sequence in a separate paragraph | `REGRESSION_319_INLINE` |
+| `328` | Two distinct 64-paragraph diagnostics in one fresh host. Check every translated paragraph in order, one cold cld3 WASM instantiation and zero warm ones | `REGRESSION_328_INIT` |
+
+The 328 probe temporarily observes real `WebAssembly.instantiate` calls in the test host. This measures WASM initialization only. It matches the decoded WASM bytes embedded in the locked cld3-asm 4.0.0 loader by length and SHA-256. Recheck this digest on dependency upgrades. Keep the separate unit test for retries after an initialization failure.
+
+Inspect `report.json`, installation and desktop logs in the output directory. Match the suite, run ID, VSIX SHA-256 and process exit to the current build. Supply `CT_REVISION` and `CT_SHA256` for the tested build, plus `CT_BASE_SHA`, `CT_HEAD_SHA`, `CT_CHECKOUT_SHA` and `CT_TREE_SHA` when available. Compare each baseline with its corresponding candidate using the same driver and desktop. A pass requires exit 0, `status=passed`, `passed=true` and `code=PASS`. Only a baseline with exit 2, `status=regression` and its specific code demonstrates reproduction. The parent recomputes the outcome from the phase evidence and checks raw preview bytes before accepting a result. Unexpected failures, including timeouts and incomplete cleanup, exit 1. Reject missing, stale or inconsistent reports. Preserve the first failure.
+
+For Linux 316 and 319 only, `CT_CAPTURE_DESKTOP=1` requires an isolated `xvfb-run -a` display and ImageMagick. After the Markdown renderer receives the final text and a preview tab is visible, the driver allows time to paint and captures `preview.png`. Review the image for layout claims. Hover output and virtual text establish API behavior. Report omitted checks, including visual inspection and live services. See [test guidance](../test/AGENTS.md).

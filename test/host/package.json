@@ -1,0 +1,9 @@
+{
+  "name": "comment-translate-host-acceptance",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@vscode/test-electron": "2.5.2",
+    "jszip": "3.10.1"
+  }
+}
