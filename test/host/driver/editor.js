@@ -10,10 +10,17 @@ const alternate = 'ct-acceptance.host-driver-alternate';
 
 // Use the real picker. No network provider is called even if the item order changes.
 async function switchSource(commands, workspace, until) {
+    const { extensions } = require('vscode');
+    // Four built-ins precede the registered extensions, including the packaged Ali Cloud source.
+    // The extension collection can have a different order on different desktops.
+    const choices = extensions.all.flatMap(ext =>
+        (ext.packageJSON.contributes?.translates || []).map(item => ext.id + '-' + item.translate));
+    const position = choices.indexOf(alternate);
+    assert.ok(position >= 0, 'missing offline provider');
     const picker = commands.executeCommand('commentTranslate.changeTranslateSource');
-    // The four built-ins precede the two isolated sources. The picker has no public ready event.
+    // The picker has no public ready event.
     await new Promise(resolve => setTimeout(resolve, 500));
-    for (let i = 0; i < 5; i++) await commands.executeCommand('workbench.action.quickOpenSelectNext');
+    for (let i = 0; i < 4 + position; i++) await commands.executeCommand('workbench.action.quickOpenSelectNext');
     await commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
     await picker;
     const get = () => workspace.getConfiguration('commentTranslate').get('source');
@@ -27,7 +34,7 @@ async function exercise(config, record, provider, until, withSource) {
     const result = record.editor = { replacements: [] };
     assert.equal(settings().get('selectTargetLanguageWhenReplacing'), false);
     assert.equal(settings().get('browse.mode'), 'contrast');
-    await withSource(config, record, 'read.txt', paragraph, async doc => {
+    await withSource(config, record, 'read.txt', paragraph + '\n', async doc => {
         await window.showTextDocument(doc);
         await commands.executeCommand('commentTranslate.toggleDocumentBrowseMode');
         await until('immersive paragraph', () => provider.requests.some(r => r.text === paragraph));
@@ -63,7 +70,7 @@ async function exercise(config, record, provider, until, withSource) {
 
 // Recheck the exercise from the parent. Only this fixture is intended to change in memory.
 function verify(record, source) {
-    assert.deepEqual(record.sources, [source('read.txt', paragraph)]);
+    assert.deepEqual(record.sources, [source('read.txt', paragraph + '\n')]);
     assert.deepEqual(record.editor, {
         source: alternate, target: 'zh-CN', browseMode: 'contrast', disk: original,
         replacements: [
