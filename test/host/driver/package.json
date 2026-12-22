@@ -14,6 +14,10 @@
       {
         "translate": "local",
         "title": "Isolated local translation"
+      },
+      {
+        "translate": "alternate",
+        "title": "CT Alternate Offline"
       }
     ],
     "markdown.markdownItPlugins": true

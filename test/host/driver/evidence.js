@@ -68,6 +68,11 @@ function classify(record, config) {
             regression = checkLoads(cold, warm);
         }
     }
+    if (phase === 'editor') {
+        require('./editor').verify(record, source);
+        assert.equal(record.code, 'PASS');
+        return record.code;
+    }
     if (phase !== '328') {
         const view = record.preview;
         const isInline = phase === '319';

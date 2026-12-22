@@ -101,6 +101,7 @@ async function launch(desktop, phase, report, config, out, root, vsix) {
     const settings = {
         'commentTranslate.source': source, 'commentTranslate.targetLanguage': 'zh-CN',
         'commentTranslate.hover.enabled': true, 'commentTranslate.hover.content': false,
+        'commentTranslate.selectTargetLanguageWhenReplacing': false, 'commentTranslate.browse.mode': 'contrast',
         'commentTranslate.browse.enabled': false, 'commentTranslate.mutualTranslate': false
     };
     write(path.join(workspace, '.vscode/settings.json'), settings);
@@ -163,7 +164,7 @@ async function main() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-'));
     try {
         assert.ok(!fs.existsSync(file), 'use a fresh output directory for each run');
-        assert.ok(suite === 'smoke' || Object.hasOwn(regressions, suite), 'invalid suite');
+        assert.ok(suite === 'smoke' || suite === 'editor' || Object.hasOwn(regressions, suite), 'invalid suite');
         assert.match(report.desktop, /^\d+\.\d+\.\d+$/);
         assert.ok(path.isAbsolute(vsix) && /\.vsix$/i.test(vsix), 'expected an absolute VSIX path');
         const artifact = path.join(root, 'candidate.vsix');

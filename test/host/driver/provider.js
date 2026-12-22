@@ -8,14 +8,22 @@ let barrier;
 class LocalTranslator {
     constructor() {
         this.maxLen = 10000;
+        this.prefix = '';
         ready.resolve();
     }
     link() { return ''; }
     async translate(text, { from, to }) {
-        const response = translate(text);
+        const response = this.prefix + translate(text);
         requests.push({ text, from, to, response });
         if (barrier) await barrier(text);
         return response;
+    }
+}
+
+class AlternateTranslator extends LocalTranslator {
+    constructor() {
+        super();
+        this.prefix = 'ALT ';
     }
 }
 
@@ -33,7 +41,10 @@ function observeMarkdown(md) {
 }
 
 exports.activate = () => ({
-    extendTranslate(register) { register('local', LocalTranslator); },
+    extendTranslate(register) {
+        register('local', LocalTranslator);
+        register('alternate', AlternateTranslator);
+    },
     // Observe the built-in Markdown preview renderer without modifying its tokens or HTML.
     extendMarkdownIt: observeMarkdown,
     requests, renders, ready: ready.promise,

@@ -24,3 +24,7 @@ Keep lifecycle wiring in `src/extension.ts`. Pass resources into new modules. Do
 - Run `npm run check` on the final revision. For changes that affect packaging, also [verify the VSIX](docs/testing.md#package-contents). Update the [architecture notes](docs/architecture.md) when changing a boundary.
 - Diagnose failures before retrying. When repeating a check would add no evidence, report the blocker and continue independent checks. Update instructions in the same change that replaces a command or boundary.
 - Record the commit, actual checks, relevant before and after evidence, skipped checks and remaining risk. Identify the tested surface precisely. A working source checkout alone cannot establish that the installed VSIX works.
+
+## Release preparation
+
+Follow [release policy](docs/release-policy.md) and [acceptance](docs/release-acceptance.md). Work from the latest published tag and current master. Keep preparation in one version-only draft per candidate. The maintainer decides on publication. Technical approval never grants permission to merge, tag, publish or access credentials. Hand off the exact VSIX digest, candidate and driver commits, evidence, skips and remaining risks. Never rebuild a reviewed package for delivery.

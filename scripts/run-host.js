@@ -33,7 +33,7 @@ function checkReport(report, suite, exitCode, identity) {
 function main() {
     const { RUNNER_TEMP, GITHUB_SHA, CT_REVISION, CT_SHA256, CT_SUITE: suite } = process.env;
     assert.match(CT_REVISION, /^[a-f0-9]{40}$/);
-    assert.ok(['smoke', '316', '319', '328'].includes(suite));
+    assert.ok(['smoke', 'editor', '316', '319', '328'].includes(suite));
     const vsix = path.join(RUNNER_TEMP, 'input', 'comment-translate.vsix');
     const digest = createHash('sha256').update(fs.readFileSync(vsix)).digest('hex');
     assert.equal(digest, CT_SHA256, 'installed artifact differs from verified package');
