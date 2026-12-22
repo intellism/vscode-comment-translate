@@ -32,7 +32,7 @@ export async function isCode(texts: string[], languageId: string, textMateServic
 
 // Regex to detect non-ASCII letters (CJK, Cyrillic, Arabic, etc.)
 // If text contains these, it is very likely natural language, not code.
-const NON_ASCII_LETTER_RE = /[^\x00-\x7F]/;
+const NON_ASCII_LETTER_RE = /[\u0080-\uFFFF]/;
 
 function isCodeLine(grammar: any, text: string): boolean {
     // Empty or very short text is not code

@@ -1,8 +1,5 @@
-
 import { getMarkdownTextValue } from "../../../src/syntax/marked";
 import { translateManager } from "../../../src/translate/manager";
-import { marked } from "marked";
-import { getFixtureFile } from "../mocks";
 
 jest.mock("../../../src/translate/manager", () => {
     return {
@@ -16,35 +13,7 @@ jest.mock("../../../src/translate/manager", () => {
     }
 });
 
-
-
-describe("Marked", () => {
-
-    test("Use flourite to determine whether text is programming code", async () => {
-        (translateManager.translate as jest.Mock).mockResolvedValueOnce("你好，世界")
-
-        const code = await getMarkdownTextValue('1. hello world');
-
-        console.log(code);
-    });
-
-    test("Use marked to get the text value", async () => {
-
-        let code = await getFixtureFile("live-share-public-preview.md");
-        let tokens = marked.lexer(code);
-
-
-        console.log(tokens);
-    });
-
-
-
-
-});
-
-
-describe("HTML visibility in markdown", () => {
-
+describe("Markdown translation", () => {
     beforeEach(() => {
         jest.clearAllMocks();
         translateManager.opts.to = 'zh-CN';
@@ -52,6 +21,32 @@ describe("HTML visibility in markdown", () => {
 
     afterEach(() => {
         translateManager.opts.to = 'en';
+    });
+
+    test("preserves the list number when translating an ordered item", async () => {
+        (translateManager.translate as jest.Mock).mockResolvedValueOnce("你好，世界");
+
+        const result = await getMarkdownTextValue("3. hello world");
+
+        expect(result.hasTranslated).toBe(true);
+        expect(result.result.trim()).toBe("3. 你好，世界");
+    });
+
+    test("keeps the URL when translating link text", async () => {
+        (translateManager.translate as jest.Mock).mockResolvedValueOnce("阅读指南");
+
+        const result = await getMarkdownTextValue("[Read the guide](https://example.org/guide)");
+
+        expect(result.result.trim()).toBe("[阅读指南](https://example.org/guide)");
+    });
+
+    test("surrounds fenced code with one newline on each side without requesting translation", async () => {
+        const input = "```ts\nconst answer = 42;\n```";
+
+        const result = await getMarkdownTextValue(input);
+
+        expect(result.result).toBe(`\n${input}\n`);
+        expect(translateManager.translate).not.toHaveBeenCalled();
     });
 
     test("should translate markdown with invisible HTML comment", async () => {
@@ -107,70 +102,4 @@ describe("HTML visibility in markdown", () => {
         expect(result.hasTranslated).toBe(true);
         expect(translateManager.translate).toHaveBeenCalled();
     });
-});
-
-describe("Marked", () => {
-    type TokenWithRange = marked.Token & {
-        range: {
-            start: { line: number, column: number },
-            end: { line: number, column: number }
-        };
-    }
-
-    function calculatePosition(markdown: string, index: number) {
-        const lines = markdown.slice(0, index).split('\n');
-        const line = lines.length - 1;
-        const column = lines[line].length;
-        return { line, column };
-    }
-
-    function lexerWithRange(markdown: string): { tokenRanges: TokenWithRange[], tokens: marked.Token[] } {
-        const tokens = marked.lexer(markdown);
-        let currentIndex = 0;
-
-
-        const calculateTokens = (tokens: marked.Token[]): TokenWithRange[] => {
-            return tokens.map(token => {
-                let tokenRange: TokenWithRange = token as TokenWithRange;
-                const tokenLength = token.raw.length;
-                const startPosition = calculatePosition(markdown, currentIndex);
-                const endPosition = calculatePosition(markdown, currentIndex + tokenLength);
-                tokenRange.range = { start: startPosition, end: endPosition };
-                currentIndex += tokenLength;
-
-                // 递归处理子 tokens
-                // @ts-ignore
-                // if (token.tokens) {
-                //     const parentIndex = currentIndex - tokenLength;
-                //     // @ts-ignore
-                //     tokenRange.tokens = calculateTokens(token.tokens);
-                //     // 更新子 token 的 range
-                //     // @ts-ignore
-                //     tokenRange.tokens.forEach(subToken => {
-                //         subToken.range.start.line += startPosition.line;
-                //         subToken.range.start.column += startPosition.column;
-                //         subToken.range.end.line += startPosition.line;
-                //         subToken.range.end.column += startPosition.column;
-                //     });
-                // }
-
-                return tokenRange;
-            });
-        };
-
-        return { tokenRanges: calculateTokens(tokens), tokens };
-    }
-
-    it("Test lexerWithRange", async () => {
-        // 示例用法
-
-
-        let markdownText = await getFixtureFile("live-share-public-preview.md");
-
-        const { tokenRanges, tokens } = lexerWithRange(markdownText);
-        console.log(tokenRanges, tokens);
-    });
-
-
-
 });

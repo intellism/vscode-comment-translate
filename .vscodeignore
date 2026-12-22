@@ -5,3 +5,15 @@ doc
 dist/**/*.js.map
 coverage
 test
+.github/**
+**/AGENTS.md
+CONTRIBUTING.md
+docs/**
+scripts/**
+.gitignore
+jest.config.js
+tsconfig*.json
+pnpm-lock.yaml
+out/**
+.vscode-test/**
+*.vsix

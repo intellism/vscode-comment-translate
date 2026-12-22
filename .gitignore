@@ -4,3 +4,5 @@ node_modules
 dist
 coverage
 .kiro/
+*.vsix
+.vscode-test/

@@ -1,0 +1,56 @@
+name: Checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: comment-translate-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Comment Translate / verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.13.0'
+          package-manager-cache: false
+      - name: Record the tested revision
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          echo "PR=$PR_NUMBER base=$BASE head=$HEAD_SHA checkout=$(git rev-parse HEAD) workflow=$WORKFLOW_SHA"
+          node --version
+          npm --version
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check types, lint, repository rules and all Jest results
+        id: checks
+        run: npm run check
+      - name: Build the production VSIX
+        id: package
+        run: npm exec --yes --ignore-scripts --package=@vscode/vsce@3.7.1 -- vsce package --out "$RUNNER_TEMP/comment-translate.vsix"
+      - name: Verify the packaged files
+        id: archive
+        run: npm run check:vsix -- "$RUNNER_TEMP/comment-translate.vsix"
+      - name: Require all checks to have run
+        if: always()
+        env:
+          CHECKS: ${{ steps.checks.outcome }}
+          PACKAGE: ${{ steps.package.outcome }}
+          ARCHIVE: ${{ steps.archive.outcome }}
+        run: node scripts/check-outcomes.js
