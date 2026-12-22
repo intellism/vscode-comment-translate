@@ -40,12 +40,12 @@ describe("Markdown translation", () => {
         expect(result.result.trim()).toBe("[阅读指南](https://example.org/guide)");
     });
 
-    test("leaves fenced code untouched and makes no translation request", async () => {
+    test("surrounds fenced code with one newline on each side without requesting translation", async () => {
         const input = "```ts\nconst answer = 42;\n```";
 
         const result = await getMarkdownTextValue(input);
 
-        expect(result.result.trim()).toBe(input);
+        expect(result.result).toBe(`\n${input}\n`);
         expect(translateManager.translate).not.toHaveBeenCalled();
     });
 

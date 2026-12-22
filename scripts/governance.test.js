@@ -58,6 +58,12 @@ test('every Jest file must run and every passing case must assert something', ()
     assert.throws(() => checkResults([file], results, []), /No assertions/);
 });
 
+test('direct VSCE packaging runs checks before the production build', () => {
+    const { scripts } = require('../package.json');
+    assert.equal(scripts['vscode:prepublish'], 'npm run package');
+    assert.equal(scripts.package, 'npm run check && npm run build');
+});
+
 test('the VSIX needs its entry point and WASM and must exclude development files', () => {
     const entries = ['extension.vsixmanifest', '[Content_Types].xml', ...[
         'package.json', 'readme.md', 'changelog.md', 'LICENSE.txt', 'icon.png', 'icon_mini.png',
@@ -82,6 +88,9 @@ function verifyWorkflow(workflows) {
     assert.equal(job.if, undefined);
     assert.equal(job['continue-on-error'], undefined, 'required job must block');
     assert.deepEqual(workflow.permissions, { contents: 'read' });
+    if ('permissions' in job) {
+        assert.deepEqual(job.permissions, workflow.permissions, 'verify permissions must match the read-only workflow');
+    }
     assert.deepEqual(workflow.on.pull_request, {
         types: ['opened', 'synchronize', 'reopened', 'ready_for_review', 'converted_to_draft']
     });
@@ -113,6 +122,15 @@ test('every PR runs all checks and the final step rejects absent, failed or skip
             assert.throws(() => checkOutcomes({ ...success, [name]: outcome }), new RegExp(name));
         }
     }
+});
+
+test('the verify job cannot override read-only permissions with write access', () => {
+    const copy = structuredClone(workflows);
+    const job = copy['.github/workflows/pr.yml'].jobs.verify;
+    job.permissions = { contents: 'read' };
+    verifyWorkflow(copy);
+    job.permissions = { contents: 'write' };
+    assert.throws(() => verifyWorkflow(copy), /verify permissions/);
 });
 
 test('a duplicate check name or a non-blocking job is rejected', () => {

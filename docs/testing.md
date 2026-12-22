@@ -24,7 +24,9 @@ npm exec --yes --ignore-scripts --package=@vscode/vsce@3.7.1 -- vsce package --o
 npm run check:vsix -- comment-translate.vsix
 ```
 
-`npm run package` runs checks and builds the production bundle. Direct `vsce package` invokes `vscode:prepublish` for the build only. The archive check compares the VSIX file list against the expected entry point, WASM, resources, manifests, licenses, icons and user documentation.
+Direct `vsce package` invokes `npm run package` through `vscode:prepublish`. It runs `npm run check` before building the production bundle, even when CI has already run the checks. A failed check stops packaging before a new VSIX is created.
+
+The archive check compares the VSIX file list against the expected entry point, WASM, resources, manifests, licenses, icons and user documentation.
 
 ## Pull requests and host evidence
 
