@@ -43,44 +43,54 @@ function notes(changelog, version) {
 }
 
 function validateReports(inputs, manifest) {
+    // Production verification always uses the original single-parent contract.
+    return checkMatrix(inputs, manifest);
+}
+
+function checkMatrix(inputs, manifest, sync) {
     const ids = new Set();
     const checks = [];
     for (const [os, suites] of Object.entries(matrix)) {
         for (const suite of suites) {
             const name = 'host-' + suite + '-' + (os === 'linux' ? 'ubuntu' : 'windows') + '-latest';
             const dir = path.join(inputs, name);
+            const capture = os === 'linux' && ['316', '319'].includes(suite);
+            if (sync) {
+                sync.rules.inventory(dir, ['candidate.json', 'report.json', 'binding.json',
+                    ...(capture ? ['preview.png'] : [])]);
+            }
             const identity = json(path.join(dir, 'candidate.json'));
             const report = json(path.join(dir, 'report.json'));
             const { revision, tree, base, driver, sha256, version, entrySha256 } = manifest;
-            assert.deepEqual(identity, { revision, tree, parents: [base], driver, sha256, suite, os });
+            const parents = sync ? sync.history.parents : [base];
+            assert.deepEqual(identity, { revision, tree, parents, driver, sha256, suite, os });
             checkReport(report, suite, 0, identity);
             assert.equal(report.version, version);
             assert.equal(report.revision, revision);
-            assert.equal(report.base, base);
-            assert.equal(report.head, revision);
+            // run-host records the two Git parents in order. The comparison base is M.
+            assert.equal(report.base, parents[0]);
+            assert.equal(report.head, parents[1] || revision);
             assert.equal(report.driverRevision, driver);
             assert.equal(report.entrySha256, entrySha256);
             assert.equal(report.platform, os);
             assert.equal(report.desktop, '1.150.0');
+            if (sync) sync.rules.verifyBinding(dir, sync.build, report, capture);
             assert.ok(!ids.has(report.runId), 'duplicate report');
             ids.add(report.runId);
-            if (os === 'linux' && ['316', '319'].includes(suite)) {
+            if (capture) {
                 assert.ok(fs.statSync(path.join(dir, 'preview.png')).size > 0);
             }
             checks.push({ name, code: report.code, desktop: report.desktop, runId: report.runId,
                 reportSha256: sha(fs.readFileSync(path.join(dir, 'report.json'))) });
         }
     }
+    if (sync) {
+        assert.deepEqual(fs.readdirSync(inputs).sort(), ['checked-vsix', ...checks.map(c => c.name)].sort());
+    }
     return checks;
 }
 
-function main() {
-    const { RUNNER_TEMP: root, GITHUB_SHA: driver, CT_REVISION: revision,
-        CT_PARENTS: base, CT_TREE_SHA: tree, CT_SHA256: sha256 } = process.env;
-    for (const id of [base, revision, tree, driver]) assert.match(id, /^[0-9a-f]{40}$/);
-    assert.equal(git('rev-parse', 'HEAD'), driver);
-    assert.equal(git('show', '-s', '--format=%T %P', revision), tree + ' ' + base);
-    assert.equal(git('rev-parse', 'origin/master'), base, 'master moved, prepare a fresh candidate');
+function versionMetadata(base, revision) {
     assert.equal(git('diff', '--name-only', base, revision), 'CHANGELOG.md\npackage-lock.json\npackage.json');
     const read = (commit, file) => git('show', commit + ':' + file);
     const pkg = commit => JSON.parse(read(commit, 'package.json'));
@@ -97,18 +107,53 @@ function main() {
     const previous = '## [' + before.version + ']';
     const oldLog = read(base, 'CHANGELOG.md');
     assert.ok(oldLog.includes(previous) && log.endsWith(oldLog.slice(oldLog.indexOf(previous))), 'history changed');
+    return { version, tag, log, section };
+}
+
+function main() {
+    const { RUNNER_TEMP: root, GITHUB_SHA: driver, CT_REVISION: revision,
+        CT_PARENTS: parents, CT_TREE_SHA: tree, CT_SHA256: sha256 } = process.env;
+    for (const id of [revision, tree, driver]) assert.match(id, /^[0-9a-f]{40}$/);
+    assert.equal(git('rev-parse', 'HEAD'), driver);
+    assert.equal(git('show', '-s', '--format=%T %P', revision), tree + ' ' + parents);
+    let sync;
+    if (parents.includes(' ')) {
+        // A merge may only enter the isolated acceptance path. Never retry as a version bump.
+        const rules = require('./icon-acceptance');
+        const history = rules.verifyHistory(process.env, driver);
+        sync = { rules, history, build: rules.buildIdentity(process.env) };
+    }
+    const base = sync ? driver : parents;
+    assert.match(base, /^[0-9a-f]{40}$/);
+    assert.equal(git('rev-parse', 'origin/master'), base, 'master moved, prepare a fresh candidate');
+    const { version, tag, log, section } = sync
+        ? versionMetadata(sync.history.versionBase, sync.history.versionHead)
+        : versionMetadata(base, revision);
     const inputs = path.join(root, 'inputs');
     const file = path.join(inputs, 'checked-vsix', 'comment-translate.vsix');
-    assert.equal(sha(fs.readFileSync(file)), sha256);
-    const entry = name => execFileSync('unzip', ['-p', file, 'extension/' + name], { maxBuffer: 32 * 1024 * 1024 });
-    const installed = JSON.parse(entry('package.json'));
-    assert.equal(installed.publisher + '.' + installed.name, 'intellsmi.comment-translate');
-    assert.equal(installed.version, version);
-    assert.equal(notes(entry('changelog.md').toString(), version), section);
-    const manifest = { version, revision, tree, base, driver, sha256,
-        previousTag: tag, entrySha256: sha(entry('dist/extension.js')), notesSha256: sha(section),
+    const notesSha256 = sha(section);
+    let entrySha256, acceptanceOnly;
+    if (sync) {
+        const { entrySha256: entry, changelog, ...contents } = sync.rules.inspect(file, sha256);
+        assert.equal(version, '3.1.1');
+        assert.equal(tag, 'v3.1.0');
+        assert.equal(notes(changelog, version), section);
+        assert.equal(notesSha256, 'e49dc263e334e6ab9187b938774e4ddcb4e9dcdd6471866df9d748c453c1d04b');
+        entrySha256 = entry;
+        acceptanceOnly = { ...sync.history, ...sync.build, ...contents };
+    } else {
+        assert.equal(sha(fs.readFileSync(file)), sha256);
+        const entry = name => execFileSync('unzip', ['-p', file, 'extension/' + name], { maxBuffer: 32 * 1024 * 1024 });
+        const installed = JSON.parse(entry('package.json'));
+        assert.equal(installed.publisher + '.' + installed.name, 'intellsmi.comment-translate');
+        assert.equal(installed.version, version);
+        assert.equal(notes(entry('changelog.md').toString(), version), section);
+        entrySha256 = sha(entry('dist/extension.js'));
+    }
+    const manifest = { version, revision, tree, base, driver, sha256, previousTag: tag, entrySha256, notesSha256,
         run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT };
-    const checks = validateReports(inputs, manifest);
+    if (sync) manifest.acceptanceOnly = acceptanceOnly;
+    const checks = checkMatrix(inputs, manifest, sync);
     const out = path.join(root, 'candidate');
     fs.mkdirSync(out);
     fs.copyFileSync(file, path.join(out, 'comment-translate-' + version + '.vsix'));
@@ -123,4 +168,4 @@ function main() {
     console.log('Verified candidate', manifest, checks.length, 'desktop checks. No publication.');
 }
 if (require.main === module) main();
-module.exports = { checkVersion, notes, validateReports, matrix };
+module.exports = { checkVersion, notes, validateReports, matrix, checkMatrix };
