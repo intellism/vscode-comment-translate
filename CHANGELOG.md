@@ -3,18 +3,13 @@ All notable changes to the "comment-translate" extension will be documented in t
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
 ## [Unreleased]
-### Add
- * 独立Pannel
-   * 翻译历史
-   * 多翻译源对比
-   * i18n
-   * 翻译详情
-     * 核心单词
-     * 例句
-   * 生词本
-### Change
-* i18n 支持更多语言。 代码内支持
 
+## [3.1.1]
+
+### Fixed
+* 在使用 Windows 换行符（CRLF）的 Markdown 文件中，翻译预览会保留围栏代码块，避免将代码一起送去翻译。感谢 [@he-sirui](https://github.com/he-sirui) 贡献 [#316](https://github.com/intellism/vscode-comment-translate/pull/316)。
+* 修复 Markdown 翻译预览在翻译链接后的标点时误改 Markdown 和 HTML 链接地址的问题。重复片段的译文现在按原文顺序填入，译文中的 `$` 组合也不再被当作替换指令。感谢 [@mabosyi](https://github.com/mabosyi) 贡献 [#319](https://github.com/intellism/vscode-comment-translate/pull/319)。
+* 首次悬浮翻译多段文本时，并发请求会共用同一个语言识别器，减少重复初始化造成的等待。初始化失败后，下次翻译会重试。感谢 [@zz-zhi54](https://github.com/zz-zhi54) 贡献 [#328](https://github.com/intellism/vscode-comment-translate/pull/328)。
 
 ## [3.1.0] 2026-3-4
 ### Add
