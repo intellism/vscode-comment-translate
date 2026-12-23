@@ -5,15 +5,18 @@ const path = require('node:path');
 const { Readable } = require('node:stream');
 const assert = require('node:assert/strict');
 const { readVSIXPackage, readZip } = require('@vscode/vsce/out/zip');
+const { Targets } = require('@vscode/vsce/out/package');
 const sax = require('sax');
 const { getOIDCCredential } = require('@vscode/vsce/out/oidc');
 const { CIProviderRequestHandler } = require('@vscode/vsce/out/ciProvider');
 const { GalleryApi } = require('azure-devops-node-api/GalleryApi');
-const { ExtensionQueryFlags } = require('azure-devops-node-api/interfaces/GalleryInterfaces');
+const { ExtensionQueryFlags, PublishedExtensionFlags, ExtensionVersionFlags } =
+    require('azure-devops-node-api/interfaces/GalleryInterfaces');
 const { getBasicHandler } = require('azure-devops-node-api/WebApi');
 const { HttpClient } = require('typed-rest-client/HttpClient');
 const { failure } = require('../diagnostics');
 const { sha, checkMarket } = require('../policy');
+const { original, baselineDigest } = require('../recovery');
 
 const host = 'https://marketplace.visualstudio.com';
 const publisher = 'intellsmi', name = 'comment-translate';
@@ -21,16 +24,17 @@ const options = { allowRedirects: false, allowRetries: false, socketTimeout: 300
 
 // The SDK otherwise resolves 404 as null and may follow redirects with the original verb.
 class GalleryTransport extends HttpClient {
-    constructor(handlers, trace) {
+    constructor(handlers, trace, flags) {
         super('node-Gallery-api', handlers, options);
         this.trace = trace;
+        this.flags = flags;
         this.remaining = ['OPTIONS', 'GET', 'PUT'];
     }
 
     async request(method, url, data, headers) {
         const route = host + '/_apis/gallery/publishers/' + publisher + '/extensions/' + name;
         const expected = { OPTIONS: host + '/_apis/gallery',
-            GET: route + '?flags=' + ExtensionQueryFlags.IncludeVersions, PUT: route };
+            GET: route + '?flags=' + this.flags, PUT: route };
         assert.equal(method, this.remaining.shift());
         assert.equal(url.toLowerCase(), expected[method].toLowerCase());
         if (method === 'GET') {
@@ -44,6 +48,50 @@ class GalleryTransport extends HttpClient {
         this.trace.status(response.message);
         return response;
     }
+}
+
+// The SDK's enum conversion silently drops unknown flag names. Inspect the wire values
+// on the incident path, using the same SDK, routes and transport for both calls.
+class RecoveryGallery extends GalleryApi {
+    formatResponse(data) { return data; }
+}
+
+function checkPublisherView(item) {
+    // This field is absent from the pinned SDK's model. Require it on the wire.
+    assert.ok(Object.hasOwn(item, 'versionsTruncated') && item.versionsTruncated === false);
+    assert.ok(item.publisher.publisherName === publisher && item.extensionName === name);
+    const { Public, Validated, MultiVersion } = PublishedExtensionFlags;
+    if (typeof item.flags === 'string') {
+        const flags = item.flags.toLowerCase().split(',').map(s => s.trim()).sort().join(',');
+        assert.ok(['public,validated', 'multiversion,public,validated'].includes(flags));
+    } else {
+        assert.ok([Public | Validated, Public | Validated | MultiVersion].includes(item.flags));
+    }
+    assert.ok(['false', 'False'].includes(item.presentInConflictList));
+    const seen = new Set();
+    for (const entry of item.versions) {
+        assert.ok(entry.flags === ExtensionVersionFlags.Validated ||
+            (typeof entry.flags === 'string' && entry.flags.toLowerCase() === 'validated'));
+        assert.ok(entry.validationResultMessage == null || entry.validationResultMessage === '');
+        assert.ok(entry.targetPlatform == null || Targets.has(entry.targetPlatform));
+        const key = entry.version + '/' + (entry.targetPlatform ?? '');
+        assert.ok(!seen.has(key));
+        seen.add(key);
+    }
+    const baseline = item.versions.filter(entry => entry.version === '3.1.0');
+    assert.ok(baseline.length === 1 && baseline[0].targetPlatform == null);
+    const properties = baseline[0].properties;
+    assert.ok(Array.isArray(properties) && properties.length > 0);
+    const keys = new Set();
+    for (const { key, value } of properties) {
+        assert.ok(typeof key === 'string' && key && typeof value === 'string');
+        const id = key.toLowerCase();
+        assert.ok(id !== 'microsoft.visualstudio.code.prerelease' && !keys.has(id));
+        keys.add(id);
+        if (id === 'microsoft.visualstudio.code.engine') assert.equal(value, '^1.92.0');
+        if (id === 'microsoft.visualstudio.services.vsixsha256') assert.equal(value, baselineDigest);
+    }
+    assert.ok(keys.has('microsoft.visualstudio.code.engine'));
 }
 
 // VSCE's XML object can omit trailing roots. Check the entire document before using that object.
@@ -131,6 +179,9 @@ async function update([file, version, marketplace, sha256], emit) {
     };
     try {
         trace.next('package');
+        // The parent binds the version, archive and digest before invoking this child.
+        const recovery = version === original.version;
+        if (recovery) assert.equal(marketplace, '3.1.0');
         const bytes = await readStablePackage(file, version, sha256);
 
         trace.next('oidc');
@@ -161,15 +212,19 @@ async function update([file, version, marketplace, sha256], emit) {
         assert.equal(calls.length, 0);
         trace.next('discovery');
         const handlers = [getBasicHandler('OAuth', credential, false), new CIProviderRequestHandler()];
-        const gallery = new GalleryApi(host, handlers, options);
-        gallery.rest.client = new GalleryTransport(handlers, trace);
-        const item = await gallery.getExtension(null, publisher, name, undefined, ExtensionQueryFlags.IncludeVersions);
+        const Client = recovery ? RecoveryGallery : GalleryApi;
+        const flags = ExtensionQueryFlags.IncludeVersions | (recovery ?
+            ExtensionQueryFlags.IncludeNameConflictInfo | ExtensionQueryFlags.IncludeVersionProperties : 0);
+        const gallery = new Client(host, handlers, options);
+        gallery.rest.client = new GalleryTransport(handlers, trace, flags);
+        const item = await gallery.getExtension(null, publisher, name, undefined, flags);
         assert.equal(stage, 'query');
         checkMarket({ version, marketplace }, {
             MoreInfo: { UniqueIdentifierValue: item.publisher.publisherName + '.' + item.extensionName,
                 VersionValue: item.versions[0].version },
             Versions: item.versions
         }, 'before-market');
+        if (recovery) checkPublisherView(item);
 
         trace.next('submit');
         const receipt = await gallery.updateExtension({ 'Content-Length': String(bytes.length) },
@@ -177,6 +232,11 @@ async function update([file, version, marketplace, sha256], emit) {
         assert.ok(receipt?.publisher?.publisherName === publisher && receipt.extensionName === name &&
             Array.isArray(receipt.versions) && receipt.versions[0]?.version === version &&
             receipt.versions.filter(entry => entry.version === version).length === 1);
+        if (recovery) {
+            const target = receipt.versions[0];
+            assert.ok(target.targetPlatform == null &&
+                (target.validationResultMessage == null || target.validationResultMessage === ''));
+        }
         trace.next('accepted');
         record('ok');
         return 0;

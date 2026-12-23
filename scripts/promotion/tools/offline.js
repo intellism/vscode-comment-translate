@@ -18,13 +18,14 @@ const metadata = body => '<Metadata>' + identity + body + '</Metadata>';
 const manifest = body => '<PackageManifest xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">' +
     body + '</PackageManifest>';
 const stable = manifest(metadata(properties(engine)));
-let file;
+let file, recoveryFile;
 before(() => {
     fs.mkdirSync(home);
     file = fixture(stable);
+    recoveryFile = fixture(stable.replace('4.2.1', '3.1.1'), '3.1.1');
 });
-function fixture(xml) {
-    const vsix = path.join(fs.mkdtempSync(path.join(root, 'case-')), filename);
+function fixture(xml, version = '4.2.1') {
+    const vsix = path.join(fs.mkdtempSync(path.join(root, 'case-')), 'comment-translate-' + version + '.vsix');
     execFileSync('python3', ['-I', '-c', [
         'import json,sys,zipfile,os',
         'def add(name, data):',
@@ -32,18 +33,47 @@ function fixture(xml) {
         '    entry.external_attr = 0o100644 << 16',
         '    z.writestr(entry, data)',
         'with zipfile.ZipFile(sys.argv[1], "w") as z:',
-        '    add("extension/package.json", json.dumps(dict(name="comment-translate",publisher="intellsmi",version="4.2.1",engines=dict(vscode="^1.92.0"))))',
+        '    add("extension/package.json", json.dumps(dict(name="comment-translate",publisher="intellsmi",version=sys.argv[3],engines=dict(vscode="^1.92.0"))))',
         '    add("extension.vsixmanifest", sys.argv[2])',
         '    add("extension/changelog.md", "notes")',
         '    add("extension/dist/extension.js", "")',
         'with zipfile.ZipFile(sys.argv[1] + ".zip", "w") as z:',
         '    z.write(sys.argv[1], os.path.basename(sys.argv[1]))'
-    ].join('\n'), vsix, xml]);
+    ].join('\n'), vsix, xml, version]);
     return vsix;
 }
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const reads = 'oidc exchange discovery query';
+for (const [fault, events, label] of [
+    ['success', reads + ' PUT', 'accepted ok'],
+    ['numeric', reads + ' PUT', 'accepted ok'],
+    ['query', reads, 'query http HTTP 403'],
+    ['missing', reads, 'query http HTTP 404'],
+    ...['truncated', 'missing-truncation', 'string-truncation', 'numeric-truncation', 'null-truncation',
+        'pending', 'missing-flags', 'unknown-flag', 'rejected', 'locked', 'unpublished', 'missing-conflict',
+        'conflict', 'bad-platform', 'platform-target', 'existing', 'platform-baseline', 'duplicate-baseline',
+        'missing-properties', 'prerelease', 'bad-digest', 'wrong-owner', 'wrong', 'broken']
+        .map(fault => [fault, reads, 'query invalid']),
+    ['submit', reads + ' PUT', 'submit conflict HTTP 409'],
+    ['redirect', reads + ' PUT', 'submit http HTTP 307'],
+    ['client-timeout', reads + ' PUT', 'submit timeout'],
+    ['reset', reads + ' PUT', 'submit network'],
+    ['failed-receipt', reads + ' PUT', 'submit invalid HTTP 200'],
+    ['wrong-receipt', reads + ' PUT', 'submit invalid HTTP 200']
+]) {
+    test('3.1.1 recovery with locked SDK: ' + fault, () => {
+        const result = simulate('recover', fault, recoveryFile);
+        const lines = [];
+        const report = () => publisherResult(result, 0, (...args) => lines.push(args.join(' ')));
+        assert.equal(readTrace(result), events);
+        if (label === 'accepted ok') report();
+        else assert.throws(report, /Publisher stopped/);
+        assert.match(lines.join('\n'), new RegExp(label));
+        assert.doesNotMatch(lines.join('\n'), /DO_NOT_COPY|https?:|::error|Bearer|FederatedToken/);
+        console.log('SIMULATED recovery', fault, events, label);
+    });
+}
 for (const [name, xml] of [
     ['stable', stable],
     ['prerelease', manifest(metadata(properties(engine + marker)))],
