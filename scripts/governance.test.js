@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const yaml = require('js-yaml');
 const { files, compare } = require('./repository');
@@ -76,6 +77,11 @@ test('the VSIX needs its entry point and WASM and must exclude development files
         assert.throws(() => verify(entries.filter(name => !name.endsWith(suffix))), /Missing VSIX file/);
     }
     assert.throws(() => verify([...entries, 'extension/AGENTS.md']), /Unexpected VSIX file/);
+});
+
+test('check the icon declared by both manifests inside the VSIX', () => {
+    execFileSync(process.platform === 'win32' ? 'python' : 'python3',
+        ['-B', 'scripts/icon_cases.py'], { stdio: 'inherit' });
 });
 
 const outsideRehearsal = "github.event_name != 'workflow_dispatch' || inputs.suite != 'rehearse'";

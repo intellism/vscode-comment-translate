@@ -2,7 +2,7 @@
 
 ## Local checks
 
-Run `npm ci --ignore-scripts` in a Git checkout with Node 24.13.0. While editing, run a single Jest file with `npm test -- --runInBand --coverage=false --runTestsByPath test/non-extension/syntax/marked.test.ts`.
+Run `npm ci --ignore-scripts` in a Git checkout with Node 24.13.0 and Python 3 (standard library only for the icon checks). While editing, run a single Jest file with `npm test -- --runInBand --coverage=false --runTestsByPath test/non-extension/syntax/marked.test.ts`.
 
 Run `npm run check` before handoff. It includes the following checks.
 
@@ -26,7 +26,7 @@ npm run check:vsix -- comment-translate.vsix
 
 Direct `vsce package` invokes `npm run package` through `vscode:prepublish`. It runs `npm run check` before building the production bundle, even when CI has already run the checks. A failed check stops packaging before a new VSIX is created.
 
-The archive check compares the VSIX file list against the expected entry point, WASM, resources, manifests, licenses, icons and user documentation.
+The archive check compares the VSIX file list against the expected entry point, WASM, resources, manifests, licenses, icons and user documentation. It follows the packaged `package.json` icon and checks both icon references in `extension.vsixmanifest`. Use a non-interlaced 8-bit RGBA PNG up to 1024 pixels on each side. The check validates the packaged PNG chunks and compressed scanlines.
 
 ## Pull requests and host evidence
 
