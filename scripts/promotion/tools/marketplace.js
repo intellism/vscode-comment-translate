@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const assert = require('node:assert/strict');
-const { readVSIXPackage } = require('@vscode/vsce/out/zip');
+const { readVSIXPackage, readZip } = require('@vscode/vsce/out/zip');
+const sax = require('sax');
 const { getOIDCCredential } = require('@vscode/vsce/out/oidc');
 const { CIProviderRequestHandler } = require('@vscode/vsce/out/ciProvider');
 const { GalleryApi } = require('azure-devops-node-api/GalleryApi');
@@ -45,6 +46,70 @@ class GalleryTransport extends HttpClient {
     }
 }
 
+// VSCE's XML object can omit trailing roots. Check the entire document before using that object.
+async function readStablePackage(file, version, sha256) {
+    assert.ok(path.isAbsolute(file) && path.basename(file) === 'comment-translate-' + version + '.vsix');
+    const bytes = fs.readFileSync(file);
+    assert.equal(sha(bytes), sha256);
+    const entries = [];
+    const files = await readZip(file, key => {
+        if (key === 'extension.vsixmanifest' || key === 'extension/package.json') entries.push(key);
+        return key === 'extension.vsixmanifest';
+    });
+    assert.deepEqual(entries.sort(), ['extension.vsixmanifest', 'extension/package.json']);
+    const parser = sax.parser(true, { strictEntities: true });
+    const stack = [], ids = new Set();
+    const parents = new Map([['PackageManifest', undefined], ['Metadata', 'PackageManifest'],
+        ['Identity', 'Metadata'], ['Properties', 'Metadata'], ['Property', 'Properties']]);
+    const singletons = new Set();
+    parser.onerror = parser.ondoctype = () => assert.fail('Invalid XML');
+    parser.onopentag = ({ name: tag, attributes }) => {
+        const parent = stack.at(-1);
+        assert.match(tag, /^[A-Za-z][A-Za-z0-9]*$/);
+        if (!parent) assert.equal(tag, 'PackageManifest');
+        if (parent === 'Properties') assert.equal(tag, 'Property');
+        assert.ok(parent !== 'Identity' && parent !== 'Property');
+        if (tag === 'PackageManifest') {
+            assert.equal(attributes.xmlns, 'http://schemas.microsoft.com/developer/vsx-schema/2011');
+        } else {
+            assert.ok(!Object.hasOwn(attributes, 'xmlns'));
+        }
+        if (parents.has(tag)) {
+            assert.equal(parent, parents.get(tag));
+            if (tag === 'Property') {
+                assert.deepEqual(Object.keys(attributes).sort(), ['Id', 'Value']);
+                assert.match(attributes.Id, /^[A-Za-z0-9_.-]+$/);
+                const key = attributes.Id.toLowerCase();
+                assert.ok(key !== 'microsoft.visualstudio.code.prerelease' && !ids.has(key));
+                ids.add(key);
+            } else {
+                assert.ok(!singletons.has(tag));
+                singletons.add(tag);
+                if (tag === 'Metadata' || tag === 'Properties') assert.equal(Object.keys(attributes).length, 0);
+                if (tag === 'Identity') assert.ok(Object.keys(attributes).every(k =>
+                    ['Id', 'Publisher', 'Version', 'Language'].includes(k)));
+            }
+        } else {
+            assert.doesNotMatch(tag, /^(PackageManifest|Metadata|Identity|Properties|Property)$/i);
+        }
+        stack.push(tag);
+    };
+    parser.onclosetag = () => stack.pop();
+    parser.ontext = parser.oncdata = text => {
+        if (parents.has(stack.at(-1))) assert.equal(text.trim(), '');
+    };
+    parser.write(new TextDecoder('utf-8', { fatal: true }).decode(files.get('extension.vsixmanifest'))).close();
+    assert.ok(singletons.size === parents.size - 1 && ids.size > 0 && !stack.length);
+
+    const { manifest, xmlManifest } = await readVSIXPackage(file);
+    const identity = xmlManifest.PackageManifest.Metadata[0].Identity[0].$;
+    assert.ok(manifest.name === name && manifest.publisher === publisher && manifest.version === version &&
+        !manifest.enableProposedApi && !manifest.enabledApiProposals?.length && /^\d+\.\d+\.\d+$/.test(version));
+    assert.ok(identity.Id === name && identity.Publisher === publisher && identity.Version === version &&
+        !identity.TargetPlatform);
+    return bytes;
+}
+
 async function update([file, version, marketplace, sha256], emit) {
     let stage, started, http, transportFailure;
     const record = state => emit([stage, state, http, Math.floor(performance.now() - started)].join(' '));
@@ -66,15 +131,7 @@ async function update([file, version, marketplace, sha256], emit) {
     };
     try {
         trace.next('package');
-        assert.ok(path.isAbsolute(file) && path.basename(file) === 'comment-translate-' + version + '.vsix');
-        const bytes = fs.readFileSync(file);
-        assert.equal(sha(bytes), sha256);
-        const { manifest, xmlManifest } = await readVSIXPackage(file);
-        const identity = xmlManifest.PackageManifest.Metadata[0].Identity[0].$;
-        assert.ok(manifest.name === name && manifest.publisher === publisher && manifest.version === version &&
-            !manifest.enableProposedApi && !manifest.enabledApiProposals?.length && /^\d+\.\d+\.\d+$/.test(version));
-        assert.ok(identity.Id === name && identity.Publisher === publisher && identity.Version === version &&
-            !identity.TargetPlatform);
+        const bytes = await readStablePackage(file, version, sha256);
 
         trace.next('oidc');
         const client = new HttpClient('vsce', [], options);
@@ -117,7 +174,9 @@ async function update([file, version, marketplace, sha256], emit) {
         trace.next('submit');
         const receipt = await gallery.updateExtension({ 'Content-Length': String(bytes.length) },
             Readable.from([bytes]), publisher, name);
-        assert.ok(receipt?.publisher?.publisherName === publisher && receipt.extensionName === name);
+        assert.ok(receipt?.publisher?.publisherName === publisher && receipt.extensionName === name &&
+            Array.isArray(receipt.versions) && receipt.versions[0]?.version === version &&
+            receipt.versions.filter(entry => entry.version === version).length === 1);
         trace.next('accepted');
         record('ok');
         return 0;
@@ -130,4 +189,4 @@ async function update([file, version, marketplace, sha256], emit) {
 if (require.main === module) {
     update(process.argv.slice(2), line => fs.writeSync(3, line + '\n')).then(code => { process.exitCode = code; });
 }
-module.exports = { update };
+module.exports = { readStablePackage, update };

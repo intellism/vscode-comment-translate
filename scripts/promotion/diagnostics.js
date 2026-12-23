@@ -8,7 +8,9 @@ function failure(error) {
     if (error?.name === 'SyntaxError') return 'invalid-json';
     if (error?.status === 28) return 'timeout';
     if (Number.isInteger(error?.status)) return 'subprocess';
-    if (['ETIMEDOUT', 'ESOCKETTIMEDOUT'].includes(error?.code)) return 'timeout';
+    // typed-rest-client 1.8.11's socket timeout includes a private path and has no code.
+    if (['ETIMEDOUT', 'ESOCKETTIMEDOUT'].includes(error?.code) ||
+        (typeof error?.message === 'string' && error.message.startsWith('Request timeout: '))) return 'timeout';
     if (['ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'ENOTFOUND', 'EPIPE'].includes(error?.code)) return 'network';
     if (error?.statusCode === 409) return 'conflict';
     if (Number.isInteger(error?.statusCode)) return 'http';

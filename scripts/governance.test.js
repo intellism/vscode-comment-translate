@@ -342,7 +342,7 @@ function verifyPromotion(all) {
     assert.match(marketplace.steps.at(-2).run, /npm ci --prefix scripts\/promotion\/tools --ignore-scripts /);
     assert.equal(release.steps.at(-1).run, 'node scripts/promotion/deliver.js github');
     assert.deepEqual(require('./promotion/tools/package.json').dependencies, {
-        '@vscode/vsce': '4.1.1', 'azure-devops-node-api': '12.5.0', 'typed-rest-client': '1.8.11'
+        '@vscode/vsce': '4.1.1', 'azure-devops-node-api': '12.5.0', 'sax': '2.0.0', 'typed-rest-client': '1.8.11'
     });
 }
 

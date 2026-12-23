@@ -15,13 +15,26 @@ const original = Object.freeze({
     entrySha256: '72f58820f6acaac9e43c0aa67b71771269cdeafc40cbd548cf88a0170099daf0',
     notesSha256: 'e49dc263e334e6ab9187b938774e4ddcb4e9dcdd6471866df9d748c453c1d04b'
 });
-const files = new Set([
-    '.github/workflows/pr.yml', '.github/workflows/publish.yml', 'docs/publishing.md',
-    'scripts/governance.test.js',
-    ...['deliver.js', 'diagnostics.js', 'policy.js', 'recovery.js', 'synthetic.js', 'verify.js',
-        'visibility.js', 'tools/marketplace.js', 'tools/offline.js', 'tools/fake-runner.js',
-        'tools/package.json', 'tools/package-lock.json'].map(file => 'scripts/promotion/' + file)
-]);
+const initial = '6c7e86e93435c3bad4ec3d2b5dd54e3eaee09de2';
+const initialTree = 'ef257a657ea36d24f012b8b2e6242286da355fa9';
+const shared = [
+    'docs/publishing.md', 'scripts/governance.test.js',
+    ...['diagnostics.js', 'recovery.js', 'synthetic.js', 'tools/marketplace.js', 'tools/offline.js',
+        'tools/fake-runner.js', 'tools/package.json', 'tools/package-lock.json'].map(file => 'scripts/promotion/' + file)
+];
+const initialFiles = [
+    ...shared, '.github/workflows/pr.yml', '.github/workflows/publish.yml',
+    ...['deliver.js', 'policy.js', 'verify.js', 'visibility.js'].map(file => 'scripts/promotion/' + file)
+].sort();
+const correctionFiles = [...shared, 'scripts/promotion/archive.py'].sort();
+
+function checkDelta(git, from, to, expected) {
+    const paths = git('diff', '--no-renames', '--name-only', from, to).split('\n');
+    assert.deepEqual(paths, expected, 'unreviewed deployment scope');
+    const entries = git('ls-tree', to, '--', ...paths).split('\n');
+    assert.ok(entries.length === paths.length && entries.every((line, i) =>
+        /^100644 blob [0-9a-f]{40}\t/.test(line) && line.split('\t')[1] === paths[i]), 'deployment file type');
+}
 
 function recoveryPins(request, deployment, git) {
     for (const field of ['version', 'run', 'artifact']) {
@@ -31,16 +44,16 @@ function recoveryPins(request, deployment, git) {
     const { merge, base, tree, revision, previousCommit } = original;
     assert.deepEqual(history(merge), [tree, base, revision], 'original merge');
     assert.equal(git('rev-parse', 'refs/tags/v3.1.0^{commit}'), previousCommit, 'previous tag moved');
-    // One reviewed infrastructure PR, one commit, normal merge with exactly its tree.
-    const [deployed, first, second, ...rest] = history(deployment);
-    assert.ok(first === merge && /^[a-f0-9]{40}$/.test(second) && !rest.length, 'deployment parents');
-    assert.deepEqual(history(second), [deployed, merge], 'deployment tree or history');
-    const paths = git('diff', '--no-renames', '--name-only', merge, deployment).split('\n');
-    assert.ok(paths.includes('.github/workflows/publish.yml') && paths.includes('scripts/promotion/recovery.js') &&
-        paths.every(file => files.has(file)), 'unreviewed deployment scope');
-    const entries = git('ls-tree', deployment, '--', ...paths).split('\n');
-    assert.ok(entries.length === paths.length && entries.every(line => /^100644 blob [0-9a-f]{40}\t/.test(line)),
-        'deployment file type');
+    // A commit cannot embed its own SHA. Bind the correction to GitHub's head ref for this PR.
+    const [deployed, first, head, ...rest] = history(deployment);
+    assert.ok(first === merge && /^[a-f0-9]{40}$/.test(head) && !rest.length, 'deployment parents');
+    const ref = 'refs/pull/337/head';
+    assert.equal(git('ls-remote', '--refs', 'https://github.com/intellism/vscode-comment-translate.git', ref),
+        head + '\t' + ref, 'deployment PR head');
+    assert.deepEqual(history(initial), [initialTree, merge], 'deployment initial commit');
+    assert.deepEqual(history(head), [deployed, initial], 'deployment tree or history');
+    checkDelta(git, merge, initial, initialFiles);
+    checkDelta(git, initial, head, correctionFiles);
     return { ...original, operation: request.operation, driver: base, driverRef: 'master',
         previousTag: 'v3.1.0', marketplace: '3.1.0' };
 }

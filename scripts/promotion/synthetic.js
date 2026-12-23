@@ -41,7 +41,10 @@ function fixture(manifestWhitespace = '') {
     const entry = 'synthetic data only';
     const pkg = { name: 'comment-translate', publisher: 'intellsmi', version };
     const vsix = archive({
-        'extension.vsixmanifest': '<PackageManifest><Metadata><Identity Publisher="intellsmi" Id="comment-translate" Version="4.2.1"/></Metadata></PackageManifest>',
+        'extension.vsixmanifest': '<PackageManifest xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">' +
+            '<Metadata><Identity Publisher="intellsmi" Id="comment-translate" Version="4.2.1"/>' +
+            '<Properties><Property Id="Microsoft.VisualStudio.Code.Engine" Value="^1.92.0"/></Properties>' +
+            '</Metadata></PackageManifest>',
         'extension/package.json': JSON.stringify(pkg), 'extension/changelog.md': log, 'extension/dist/extension.js': entry
     });
     const sha256 = sha(vsix), entrySha256 = sha(entry);
@@ -444,18 +447,40 @@ test('GitHub create refuses redirection without a second write', async () => {
 const { original, recoveryPins, checkIncident } = require('./recovery');
 const recovery = { operation: 'complete-3.1.1', version: '3.1.1', run: '51284373633', artifact: '17643585143' };
 const request = { ...ctx, CT_REQUEST: JSON.stringify(recovery) };
+const initial = '6c7e86e93435c3bad4ec3d2b5dd54e3eaee09de2';
+const commonFiles = ['docs/publishing.md', 'scripts/governance.test.js', 'scripts/promotion/diagnostics.js',
+    'scripts/promotion/recovery.js', 'scripts/promotion/synthetic.js', 'scripts/promotion/tools/fake-runner.js',
+    'scripts/promotion/tools/marketplace.js', 'scripts/promotion/tools/offline.js',
+    'scripts/promotion/tools/package-lock.json', 'scripts/promotion/tools/package.json'];
 const deployment = {
-    [master]: [tree, original.merge, revision], [revision]: [tree, original.merge],
+    [master]: [tree, original.merge, revision], [revision]: [tree, initial],
+    [initial]: ['ef257a657ea36d24f012b8b2e6242286da355fa9', original.merge],
     [original.merge]: [original.tree, original.base, original.revision],
-    paths: ['.github/workflows/publish.yml', 'scripts/promotion/recovery.js'], mode: '100644'
+    prHead: revision,
+    paths: {
+        [initial]: [...commonFiles, '.github/workflows/pr.yml', '.github/workflows/publish.yml',
+            'scripts/promotion/deliver.js', 'scripts/promotion/policy.js', 'scripts/promotion/verify.js',
+            'scripts/promotion/visibility.js'].sort(),
+        [revision]: [...commonFiles, 'scripts/promotion/archive.py'].sort()
+    },
+    modes: { [initial]: '100644', [revision]: '100644' }
 };
 function history(data) {
     return (...args) => {
         if (args[0] === 'show') return data[args.at(-1)].join(' ');
         if (args[0] === 'rev-parse') return original.previousCommit;
-        if (args[0] === 'diff') return data.paths.join('\n');
-        assert.equal(args[0], 'ls-tree');
-        return data.paths.map(p => data.mode + ' blob ' + tree + '\t' + p).join('\n');
+        if (args[0] === 'ls-remote') {
+            assert.deepEqual(args.slice(1), ['--refs', 'https://github.com/' + repo + '.git', 'refs/pull/337/head']);
+            return data.prHead + '\trefs/pull/337/head';
+        }
+        if (args[0] === 'diff') {
+            const to = args.at(-1);
+            assert.deepEqual(args.slice(1, -1), ['--no-renames', '--name-only', to === initial ? original.merge : initial]);
+            return data.paths[to].join('\n');
+        }
+        const to = args[1];
+        assert.deepEqual(args, ['ls-tree', to, '--', ...data.paths[to]]);
+        return data.paths[to].map(p => data.modes[to] + ' blob ' + tree + '\t' + p).join('\n');
     };
 }
 test('3.1.1 completion binds the original package and cannot enter the publisher', () => {
@@ -469,17 +494,38 @@ test('3.1.1 completion binds the original package and cannot enter the publisher
     for (const name of ['version', 'run', 'artifact']) {
         assert.throws(() => recoveryPins({ ...recovery, [name]: '1' }, master, history(deployment)), /recovery input/);
     }
-    for (const change of [
-        d => d[master].push(tree), d => { d[master][1] = base; }, d => { d[revision][0] = revision; },
-        d => { d[original.merge][2] = revision; }, d => { d[original.merge][0] = tree; },
-        d => d.paths.push('src/extension.ts'), d => d.paths.push('scripts/promotion/other.js'),
-        d => { d.mode = '120000'; }
-    ]) {
+});
+for (const [name, change, reason] of [
+    ['original parent', d => { d[original.merge][2] = revision; }, /original merge/],
+    ['original tree', d => { d[original.merge][0] = tree; }, /original merge/],
+    ['third merge parent', d => d[master].push(tree), /deployment parents/],
+    ['moved baseline', d => { d[master][1] = base; }, /deployment parents/],
+    ['missing PR ref', d => { d.prHead = ''; }, /deployment PR head/],
+    ['replaced PR head', d => { d.prHead = base; }, /deployment PR head/],
+    ['extra head after correction', d => { d[master][2] = d.prHead = base; d[base] = [tree, revision]; }, /tree or history/],
+    ['edited merge tree', d => { d[master][0] = revision; }, /tree or history/],
+    ['initial tree', d => { d[initial][0] = tree; }, /initial commit/],
+    ['extra initial parent', d => d[initial].push(base), /initial commit/],
+    ['inserted initial parent', d => { d[initial][1] = base; }, /initial commit/],
+    ['extra correction parent', d => d[revision].push(base), /tree or history/],
+    ['skipped initial', d => { d[revision][1] = original.merge; }, /tree or history/],
+    ['skipped correction', d => { d[master][2] = d.prHead = initial; }, /tree or history/],
+    ['substituted initial', d => { d[revision][1] = base; d[base] = d[initial]; }, /tree or history/],
+    ['inserted commit', d => { d[revision][1] = base; d[base] = [tree, initial]; }, /tree or history/],
+    ['initial product edit', d => d.paths[initial].push('src/extension.ts'), /deployment scope/],
+    ['initial missing file', d => d.paths[initial].pop(), /deployment scope/],
+    ['correction product edit', d => d.paths[revision].push('src/extension.ts'), /deployment scope/],
+    ['correction workflow edit', d => d.paths[revision].unshift('.github/workflows/publish.yml'), /deployment scope/],
+    ['correction missing file', d => d.paths[revision].pop(), /deployment scope/],
+    ['initial symlink', d => { d.modes[initial] = '120000'; }, /deployment file type/],
+    ['correction executable', d => { d.modes[revision] = '100755'; }, /deployment file type/]
+]) {
+    test('3.1.1 deployment refuses ' + name, () => {
         const data = structuredClone(deployment);
         change(data);
-        assert.throws(() => recoveryPins(recovery, master, history(data)), /deployment|original merge/);
-    }
-});
+        assert.throws(() => recoveryPins(recovery, master, history(data)), reason);
+    });
+}
 
 test('completion requires one exact failure, its owner approval, one new run and no reruns', () => {
     const current = { ...runs.workflow_runs[0], run_number: 2, workflow_id: 465102104,

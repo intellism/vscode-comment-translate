@@ -22,12 +22,16 @@ Only this frozen run may have eleven jobs. Future preparation runs must contain 
 
 Use the [update-only adapter](../scripts/promotion/tools/marketplace.js) for this existing extension. It uses VSCE's [package reader](https://github.com/microsoft/vscode-vsce/blob/3f34096317748bf777ac84c23a7205a74ba29d39/src/zip.ts#L50-L76) and [OIDC exchange](https://github.com/microsoft/vscode-vsce/blob/3f34096317748bf777ac84c23a7205a74ba29d39/src/oidc.ts#L80-L123) with the Microsoft Gallery SDK used by VSCE. These VSCE modules are internal. Review the imports, request sequence and offline tests before any tool upgrade. The isolated child receives an empty working directory and HOME, CI markers and the two GitHub OIDC request variables. It gets no repository token or configurable service URL. It drops the [placeholder account header](https://github.com/microsoft/azure-devops-node-api/blob/b0f028ccbaa6fb1a3b2318d6516c8f4f93e0841b/api/GalleryApi.ts#L1918-L1935), checks the authenticated extension and previous versions and permits one update of the verified bytes. Creation, retries and redirects are disabled. Only a matching response permits public readback.
 
+The archive verifier and the upload adapter independently check the complete VSIX manifest before an identity request. A three-part version can also be a prerelease. Require a single metadata section, identity and nonempty property group, with unique property IDs. Reject any `Microsoft.VisualStudio.Code.PreRelease` property regardless of value, ambiguous structure or malformed properties. The adapter reads the full XML with pinned SAX before using VSCE's parsed manifest.
+
 PR checks install the locked tools and run the following tests. The transport simulations use a synthetic VSIX and fake identity. The locked CLI parser runs only in the simulation with intercepted requests and blocked sockets. The original behavior under mock faults cannot identify the cause of an earlier live failure.
 
 ```sh
 npm ci --prefix scripts/promotion/tools --ignore-scripts --no-audit --no-fund
 node --test scripts/promotion/synthetic.js scripts/promotion/tools/offline.js
 ```
+
+Check both refusal traces for a marked package and a duplicate marker. Each must report zero identity requests and zero submissions. Stable bytes must pass both gates. A successful update response must match the publisher, extension and requested version, with that version first and present exactly once. A mismatched receipt, ambiguous response or client timeout leaves one unconfirmed PUT. Stop before readback and reconcile without resubmitting.
 
 ## Future release after an explicit owner decision
 
@@ -44,7 +48,13 @@ Only the approved Marketplace job can request OIDC. After one upload the workflo
 
 The [original attempt](https://github.com/intellism/vscode-comment-translate/actions/runs/51295255776) has an unknown submission outcome. The normal publisher permanently rejects this version and its source. **Do not dispatch to test availability.** A policy use timestamp, the old listing, a 404 or a missing tag cannot prove that no upload was received. If the target is absent, pending, rejected or inconsistent, stop. Obtain a Marketplace service-side disposition for the exact extension, version, incident time, receipt or validation ID and package hash, including whether any submission remains pending. Keep supporting correspondence private. A confirmed absence would require a new, separately reviewed decision and procedure. This workflow has no resubmission switch.
 
-Only if Marketplace already shows the exact accepted 3.1.1 digest and all GitHub items are absent may the owner decide to complete GitHub alone. Deploy this infrastructure PR as a normal merge directly on `f8bfa6d44bcea406b6844d23f27266d94f93f02c` with its reviewed tree. Keep the original candidate branch and unexpired archive. The [incident policy](../scripts/promotion/recovery.js) checks the deployment scope, original merge parents and tree, old run and jobs, original approval, immutable package and notes, plus the fresh dispatch and current controls. Only workflow run number 2, first attempt, with exactly that one prior failure is eligible. Any other attempt spends this path.
+Only if Marketplace already shows the exact accepted 3.1.1 digest and all GitHub items are absent may the owner decide to complete GitHub alone. Keep the original candidate branch and unexpired archive. The [incident policy](../scripts/promotion/recovery.js) checks the original merge parents and tree, old run and jobs, original approval, immutable package and notes, plus the fresh dispatch and current controls. Only workflow run number 2, first attempt, with exactly that one prior failure is eligible. Any other attempt spends this path.
+
+Review the final head and test merge of [PR #337](https://github.com/intellism/vscode-comment-translate/pull/337) before deploying. The [first revision’s checks](https://github.com/intellism/vscode-comment-translate/actions/runs/51307891722) cover only the initial commit. Completion requires this exact history.
+
+1. The initial infrastructure commit `6c7e86e93435c3bad4ec3d2b5dd54e3eaee09de2` has tree `ef257a657ea36d24f012b8b2e6242286da355fa9` and sole parent `f8bfa6d44bcea406b6844d23f27266d94f93f02c`, the original version merge.
+2. The single correction has that initial commit as its only parent. Check the exact file list and regular file modes independently for each change. GitHub's `refs/pull/337/head` must be readable and match the reviewed correction.
+3. Use a normal merge with the original version merge first and the reviewed correction second. The merge tree must equal the correction tree. Squashing, rebasing, adding commits or editing the merge invalidates completion.
 
 After independent reconciliation and a new explicit owner decision, the owner selects `complete-3.1.1`, version `3.1.1`, source run `51284373633`, artifact `17643585143` on protected master and approves production once. The Marketplace job is skipped. Preflight, the read-only production check and the GitHub job each require the same public identity, version and digest. None receives OIDC. The GitHub job creates the missing tag on the original version merge, then the Release and original assets. It never updates an existing item.
 

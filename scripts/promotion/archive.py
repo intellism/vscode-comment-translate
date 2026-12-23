@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import pathlib
+import re
 import stat
 import sys
 import xml.etree.ElementTree as ET
@@ -29,6 +30,44 @@ def inventory(archive):
     return set(archive.namelist())
 
 
+def stable_manifest(raw, version):
+    xml = raw.decode('utf-8')
+    require('<!DOCTYPE' not in xml, 'VSIX doctype')
+    root = ET.fromstring(xml)
+    ns = '{http://schemas.microsoft.com/developer/vsx-schema/2011}'
+    require(root.tag == ns + 'PackageManifest' and
+            not any(e.tag.split('}')[-1].casefold() == 'packagemanifest' for e in root.iter() if e is not root),
+            'VSIX root')
+
+    def children(parent, name, multiple=False):
+        # Count every occurrence, including misplaced and foreign-namespace aliases.
+        direct = parent.findall(ns + name)
+        occurrences = [e for e in root.iter() if e.tag.split('}')[-1].casefold() == name.casefold()]
+        require(direct and direct == occurrences and (multiple or len(direct) == 1), 'VSIX ' + name)
+        for element in direct:
+            require(not (element.text or '').strip() and all(not (e.tail or '').strip() for e in element),
+                    'VSIX element content')
+        return direct
+
+    metadata, = children(root, 'Metadata')
+    identity, = children(metadata, 'Identity')
+    require(not metadata.attrib and len(identity) == 0
+            and set(identity.attrib) <= {'Id', 'Publisher', 'Version', 'Language'}
+            and identity.get('Publisher') == 'intellsmi' and identity.get('Id') == 'comment-translate'
+            and identity.get('Version') == version, 'VSIX metadata')
+    group, = children(metadata, 'Properties')
+    properties = children(group, 'Property', multiple=True)
+    require(not group.attrib and list(group) == properties, 'VSIX properties')
+    ids = set()
+    for prop in properties:
+        key = prop.get('Id', '')
+        require(len(prop) == 0 and set(prop.attrib) == {'Id', 'Value'}
+                and re.fullmatch(r'[A-Za-z0-9_.-]+', key), 'VSIX property')
+        require(key.casefold() != 'microsoft.visualstudio.code.prerelease', 'VSIX prerelease')
+        require(key.casefold() not in ids, 'VSIX duplicate property')
+        ids.add(key.casefold())
+
+
 def unpack(root, pin, expected):
     with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as outer:
         names = inventory(outer)
@@ -45,13 +84,7 @@ def unpack(root, pin, expected):
         require(hashlib.sha256(vsix).hexdigest() == pin['sha256'], 'VSIX digest')
     with zipfile.ZipFile(io.BytesIO(vsix)) as package:
         inventory(package)
-        manifest = ET.fromstring(package.read('extension.vsixmanifest'))
-        identities = manifest.findall('{*}Metadata/{*}Identity')
-        require(len(identities) == 1, 'VSIX identity')
-        identity = identities[0]
-        require(identity.get('Publisher') == 'intellsmi' and identity.get('Id') == 'comment-translate'
-                and identity.get('Version') == pin['version'] and not identity.get('TargetPlatform'),
-                'VSIX metadata')
+        stable_manifest(package.read('extension.vsixmanifest'), pin['version'])
         for name in ['package.json', 'changelog.md', 'dist/extension.js']:
             with (root / ('packaged-' + pathlib.Path(name).name)).open('xb') as stream:
                 stream.write(package.read('extension/' + name))

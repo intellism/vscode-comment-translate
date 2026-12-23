@@ -67,6 +67,8 @@ function respond(method, url, headers, body) {
     if (fault === 'redirect') return [307, sentinel];
     if (fault === 'submit') return [409, { message: sentinel }];
     if (fault === 'ambiguous') return [200, {}];
+    if (fault === 'wrong-receipt') return [200, item];
+    if (fault === 'duplicate-receipt') return [200, { ...item, versions: Array(2).fill({ version: '4.2.1' }) }];
     if (fault === 'timeout') throw Object.assign(new Error(sentinel), { code: 'ETIMEDOUT' });
     if (fault === 'reset') throw Object.assign(new Error(sentinel), { code: 'ECONNRESET' });
     return [200, { ...item, versions: [{ version: '4.2.1' }] }];
@@ -82,12 +84,17 @@ require('node:https').request = (options, callback) => {
         throw new Error(sentinel);
     }
     const chunks = [];
+    let onTimeout;
     const req = new Writable({
         write(chunk, _, done) { chunks.push(chunk); done(); },
         final(done) {
             try {
                 const [statusCode, body] = respond(options.method, 'https://' + options.host + options.path,
                     options.headers, Buffer.concat(chunks));
+                if (fault === 'client-timeout' && options.method === 'PUT') {
+                    onTimeout(); // Exercise typed-rest-client's own Error without a code.
+                    return done();
+                }
                 const content = typeof body === 'string' ? body : JSON.stringify(body);
                 const msg = Readable.from([Buffer.from(content)]);
                 callback(Object.assign(msg, { statusCode, headers: { location: gallery + '/redirect' } }));
@@ -95,7 +102,7 @@ require('node:https').request = (options, callback) => {
             } catch (error) { done(error); }
         }
     });
-    req.setTimeout = () => req;
+    req.setTimeout = (_, callback) => { onTimeout = callback; return req; };
     return req;
 };
 
