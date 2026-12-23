@@ -108,6 +108,10 @@ jobs:
       - name: Check types, lint, repository rules and all Jest results
         id: checks
         run: npm run check
+      - name: Check the update-only publisher with synthetic offline services
+        run: |
+          npm ci --prefix scripts/promotion/tools --ignore-scripts --no-audit --no-fund
+          node --test scripts/promotion/synthetic.js scripts/promotion/tools/offline.js
       - name: Build the production VSIX
         id: package
         run: npm exec --yes --ignore-scripts --package=@vscode/vsce@3.7.1 -- vsce package --out "$RUNNER_TEMP/comment-translate.vsix"

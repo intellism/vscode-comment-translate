@@ -5,6 +5,8 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { checkVersion, notes, validateReports } = require('../release-prepare');
+const { original, recoveryPins, checkIncident } = require('./recovery');
+const { failure } = require('./diagnostics');
 const { repo, suites, sha, checkPins, checkSource, checkCommit, checkMarket, checkGitHub,
     authorize, checkApproval } = require('./policy');
 const options = { maxBuffer: 16 * 1024 * 1024, timeout: 60000, stdio: ['pipe', 'pipe', 'pipe'] };
@@ -14,7 +16,7 @@ function api(suffix) {
         return execFileSync('gh', ['api', 'repos/' + repo + suffix], options);
     } catch (error) {
         const status = error.stderr?.toString().match(/HTTP \d{3}/)?.[0];
-        console.error('GitHub read failed', suffix || 'repository', status || error.code || error.status);
+        console.error('GitHub read failed', status || failure(error));
         throw error;
     }
 }
@@ -43,11 +45,14 @@ function checkCandidate(pin, git) {
 // supplies all release code and the successful preparation run. No pin commit.
 function releasePins(ctx, git) {
     const request = JSON.parse(ctx.CT_REQUEST);
-    const fields = ['version', 'run', 'artifact'];
+    const fields = ['version', 'run', 'artifact', 'operation'];
     assert.deepEqual(Object.keys(request).sort(), fields.sort(), 'unexpected release input');
     for (const field of fields) assert.equal(typeof request[field], 'string', 'invalid release input');
     assert.match(ctx.GITHUB_SHA, /^[a-f0-9]{40}$/);
     for (const field of ['run', 'artifact']) assert.match(request[field], /^[1-9]\d{0,14}$/);
+    if (request.operation === 'complete-3.1.1') return recoveryPins(request, ctx.GITHUB_SHA, git);
+    assert.ok(request.operation === 'publish' && request.version !== original.version &&
+        request.run !== original.run && request.artifact !== original.artifact, 'spent release');
     const [tree, base, revision, ...extra] = git('show', '-s', '--format=%T %P', ctx.GITHUB_SHA).split(' ');
     assert.ok(/^[a-f0-9]{40}$/.test(revision) && !extra.length, 'missing exact candidate merge');
     assert.match(base, /^[a-f0-9]{40}$/);
@@ -116,13 +121,17 @@ function readSource(pin, get, phase) {
     return data;
 }
 
+function parseListing(html) {
+    const scripts = [...html.matchAll(/<script class="jiContent"[^>]*>(.*?)<\/script>/gs)];
+    assert.equal(scripts.length, 1, 'unknown Marketplace response');
+    return JSON.parse(scripts[0][1]);
+}
+
 function readMarket(timeout = 10000) {
     const read = url => execFileSync('curl', ['-qfsS', '--max-time', String(timeout / 1000),
         '--proto', '=https', url], { ...options, timeout }).toString();
     const html = read('https://marketplace.visualstudio.com/items?itemName=intellsmi.comment-translate');
-    const scripts = [...html.matchAll(/<script class="jiContent"[^>]*>(.*?)<\/script>/gs)];
-    assert.equal(scripts.length, 1, 'unknown Marketplace response');
-    return JSON.parse(scripts[0][1]);
+    return parseListing(html);
 }
 
 function checkRemote(pin, ctx, phase, { get, git }) {
@@ -149,6 +158,7 @@ function checkRemote(pin, ctx, phase, { get, git }) {
     const env = get('/environments/production');
     authorize(ctx, master, env, get('/environments/production/deployment-branch-policies'),
         get('/actions/workflows/publish.yml/runs?head_sha=' + ctx.GITHUB_SHA));
+    if (pin.merge) checkIncident(ctx, get, env.id);
     if (phase !== 'preflight') {
         assert.equal(String(env.id), ctx.PRODUCTION_ID, 'production replaced');
         checkApproval(get('/actions/runs/' + ctx.GITHUB_RUN_ID + '/approvals'), env.id);
@@ -158,10 +168,12 @@ function checkRemote(pin, ctx, phase, { get, git }) {
 
 const reads = Object.freeze({ git, get, api, readMarket });
 function verify(phase, ctx = process.env, io = reads) {
-    assert.ok(['rehearse', 'preflight', 'before-market', 'after-market'].includes(phase));
+    assert.ok(['rehearse', 'preflight', 'before-market', 'reconcile', 'after-market'].includes(phase));
     const { git, get, api, readMarket } = io;
     const source = phase === 'rehearse' ? { ...require('./accepted.json') } : releasePins(ctx, git);
     if (phase === 'rehearse') checkPins(source);
+    if (phase === 'reconcile') assert.ok(source.merge, 'recovery only');
+    if (phase === 'before-market') assert.ok(!source.merge, 'no upload during recovery');
     assert.match(source.version, /^\d{1,8}\.\d{1,8}\.\d{1,8}$/);
     assert.equal(git('rev-parse', 'HEAD'), ctx.GITHUB_SHA, 'checkout drift');
     console.log('checkout', ctx.GITHUB_SHA, 'workflow', ctx.GITHUB_WORKFLOW_SHA, 'phase', phase);
@@ -170,13 +182,14 @@ function verify(phase, ctx = process.env, io = reads) {
     const root = path.join(ctx.RUNNER_TEMP, 'reviewed-' + phase);
     const pin = unpack(source, api('/actions/artifacts/' + source.artifact + '/zip'), root, log);
     const fingerprint = sha(JSON.stringify(Object.keys(pin).sort().map(key => [key, pin[key]])));
-    if (phase === 'before-market' || phase === 'after-market') {
+    if (phase !== 'preflight' && phase !== 'rehearse') {
         assert.equal(fingerprint, ctx.FINGERPRINT, 'preflight drift');
     }
     console.log('PASS 8 reports, candidate', pin.revision, 'tree', pin.tree, 'base', pin.base,
         'VSIX', pin.sha256, 'notes', pin.notesSha256);
     const market = readMarket();
-    checkMarket(pin, market, phase);
+    // No public 404, old version or dispatch assertion proves non-receipt.
+    checkMarket(pin, market, pin.merge ? 'after-market' : phase);
     console.log('Confirmed Marketplace', market.MoreInfo.VersionValue);
     const production = checkRemote(pin, ctx, phase, io);
     return { data, root, log, pin, production, fingerprint };
@@ -190,9 +203,8 @@ if (require.main === module) {
         if (phase === 'preflight') fs.appendFileSync(process.env.GITHUB_OUTPUT, 'production=' + result.production + '\nfingerprint=' + result.fingerprint + '\n');
     } catch (error) {
         // Do not log API bodies, signed redirects, dispatch strings or report contents.
-        console.error('Verification failed:', error.code || 'invalid data',
-            error.name === 'AssertionError' ? error.message.split('\n')[0] : error.stack.split('\n').find(s => s.includes('verify.js:')));
+        console.error('Verification failed', failure(error));
         process.exitCode = 1;
     }
 }
-module.exports = { verify, verifyFiles, unpack, checkCandidate, vsix, reads };
+module.exports = { verify, verifyFiles, unpack, checkCandidate, vsix, reads, parseListing };

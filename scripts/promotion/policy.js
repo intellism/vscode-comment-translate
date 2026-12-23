@@ -68,6 +68,8 @@ function checkCommit(pin, tree, parents) {
 }
 
 function checkMarket(pin, market, phase) {
+    assert.ok(market?.MoreInfo && Array.isArray(market.Versions) &&
+        market.Versions.every(v => typeof v?.version === 'string'), 'invalid Marketplace listing');
     const target = pin.version;
     const expected = phase === 'after-market' ? target : pin.marketplace;
     assert.equal(market.MoreInfo.UniqueIdentifierValue, 'intellsmi.comment-translate', 'Marketplace ID');
@@ -81,7 +83,8 @@ function checkMarket(pin, market, phase) {
             'duplicate or newer store version');
     }
     if (phase === 'after-market') {
-        assert.equal(market.ExtensionProperties['Microsoft.VisualStudio.Services.VsixSha256'], pin.sha256,
+        assert.equal(versions.filter(v => v === target).length, 1, 'duplicate store receipt');
+        assert.equal(market.ExtensionProperties?.['Microsoft.VisualStudio.Services.VsixSha256'], pin.sha256,
             'Marketplace VSIX digest');
     }
 }

@@ -6,8 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
-const { verify } = require('./verify');
-const { deliver } = require('./deliver');
+const { verify, parseListing } = require('./verify');
+const { deliver, create } = require('./deliver');
 const { repo, sha, authorize, checkSource, checkApproval, checkMarket, checkGitHub } = require('./policy');
 
 const version = '4.2.1', previous = '4.2.0', run = '80001', artifact = '90002';
@@ -72,7 +72,7 @@ function fixture(manifestWhitespace = '') {
 
 const { bytes, sha256 } = fixture();
 const ctx = {
-    CT_REQUEST: JSON.stringify({ version, run, artifact }), GITHUB_REPOSITORY: repo, GITHUB_REPOSITORY_ID: '153733322',
+    CT_REQUEST: JSON.stringify({ version, run, artifact, operation: 'publish' }), GITHUB_REPOSITORY: repo, GITHUB_REPOSITORY_ID: '153733322',
     GITHUB_REPOSITORY_OWNER_ID: '442894', GITHUB_ACTOR_ID: '442894', GITHUB_ACTOR: 'intellism',
     GITHUB_TRIGGERING_ACTOR: 'intellism', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/master',
     GITHUB_REF_PROTECTED: 'true', GITHUB_WORKFLOW_REF: repo + '/.github/workflows/publish.yml@refs/heads/master',
@@ -245,21 +245,25 @@ const endpoint = '/repos/' + repo;
 
 // Replace only external operations. Both jobs run the real verification, command
 // construction, response checks and exit handling. Importing deliver never starts its CLI.
-function simulation(t, { listings = [], firstReadMs = 0, drift, final = published } = {}) {
+function simulation(t, { listings = [], firstReadMs = 0, drift, child, final = published } = {}) {
     const request = preflight(t);
-    const events = [], errors = [], timeouts = [];
+    const events = [], errors = [], timeouts = [], diagnostics = [];
     const zip = drift === 'archive' ? repacked : bytes;
     let time = 0;
-    function exec(command, args, options) {
-        if (command === process.execPath) {
-            events.push('upload');
-            const file = path.join(request.RUNNER_TEMP, 'reviewed-before-market', 'comment-translate-4.2.1.vsix');
-            assert.deepEqual(args, [path.join(__dirname, 'tools/node_modules/.bin/vsce'),
-                'publish', '--oidc', '--packagePath', file]);
-            assert.equal(sha(fs.readFileSync(file)), sha256);
-            assert.deepEqual(options.env, { HOME: options.cwd, CI: 'true', GITHUB_ACTIONS: 'true' });
-            return;
-        }
+    function spawn(command, args, options) {
+        events.push('upload');
+        const file = path.join(request.RUNNER_TEMP, 'reviewed-before-market', 'comment-translate-4.2.1.vsix');
+        assert.equal(command, process.execPath);
+        assert.deepEqual(args, [path.join(__dirname, 'tools/marketplace.js'), file, version, previous, sha256]);
+        assert.equal(sha(fs.readFileSync(file)), sha256);
+        assert.deepEqual(options.env, { HOME: options.cwd, CI: 'true', GITHUB_ACTIONS: 'true' });
+        assert.deepEqual(options.stdio, ['ignore', 'ignore', 'ignore', 'pipe']);
+        assert.equal(options.timeout, 180000);
+        const report = ['package', 'oidc', 'exchange', 'discovery', 'query', 'submit', 'accepted']
+            .flatMap(stage => [stage + ' start 0 0', stage + ' ok 200 1']).join('\n');
+        return child || { status: 0, signal: null, output: [null, null, null, Buffer.from(report)] };
+    }
+    function exec(command, args) {
         assert.equal(command, 'gh');
         const [api, url, ...flags] = args;
         assert.equal(api, 'api');
@@ -269,29 +273,32 @@ function simulation(t, { listings = [], firstReadMs = 0, drift, final = publishe
             assert.ok([endpoint + '/git/ref/tags/v4.2.1', endpoint + '/git/ref/heads/master'].includes(url));
             return JSON.stringify({ object: { sha: master } });
         }
-        assert.deepEqual(flags.slice(0, 2), ['--method', 'POST']);
-        assert.deepEqual(flags.slice(-2), ['--input', '-']);
-        if (url === endpoint + '/git/refs') {
+        assert.fail('unexpected GitHub command');
+    }
+    function create(url, input, type) {
+        if (url === 'https://api.github.com' + endpoint + '/git/refs') {
             events.push('tag');
-            assert.deepEqual(JSON.parse(options.input), { ref: 'refs/tags/v4.2.1', sha: master });
-            return JSON.stringify({ object: { sha: master } });
+            assert.equal(type, 'application/json');
+            assert.deepEqual(JSON.parse(input), { ref: 'refs/tags/v4.2.1', sha: master });
+            return { object: { sha: master } };
         }
-        if (url === endpoint + '/releases') {
+        if (url === 'https://api.github.com' + endpoint + '/releases') {
             events.push('release');
-            const payload = JSON.parse(options.input);
+            const payload = JSON.parse(input);
             assert.deepEqual(payload, { tag_name: 'v4.2.1', target_commitish: master, name: 'v4.2.1', body: section });
-            return JSON.stringify({ ...payload, id: 31, draft: false });
+            return { ...payload, id: 31, draft: false };
         }
+        assert.equal(type, 'application/octet-stream');
         const name = url.split('?name=')[1];
         events.push(name);
         assert.equal(url, 'https://uploads.github.com' + endpoint + '/releases/31/assets?name=' + name);
-        const digest = sha(options.input);
+        const digest = sha(input);
         assert.equal(digest, name === 'release-notes.md' ? sha(section) : sha256);
-        return JSON.stringify({ state: 'uploaded', name, digest: 'sha256:' + digest });
+        return { state: 'uploaded', name, digest: 'sha256:' + digest };
     }
 
     const adapters = {
-        ...io, exec,
+        ...io, exec, spawn, create, log(...args) { diagnostics.push(args.join(' ')); },
         identity() { events.push('identity'); return {}; },
         error(...args) { errors.push(args.join(' ')); },
         get(key) {
@@ -311,7 +318,7 @@ function simulation(t, { listings = [], firstReadMs = 0, drift, final = publishe
         wait(ms) { assert.ok(ms > 0 && ms <= 15000); time += ms; }
     };
     return {
-        events, errors, timeouts, elapsed: () => time,
+        events, errors, timeouts, diagnostics, elapsed: () => time,
         run: job => deliver(job, request, {
             ...adapters,
             readMarket(timeout) {
@@ -324,6 +331,7 @@ function simulation(t, { listings = [], firstReadMs = 0, drift, final = publishe
                 timeouts.push(timeout);
                 if (timeouts.length === 1) time += firstReadMs;
                 if (result instanceof Error) throw result;
+                if (typeof result === 'string') return parseListing(result);
                 return result;
             }
         })
@@ -337,6 +345,7 @@ function checkExit(label, simulation, code, failure, expected) {
         'comment-translate-4.2.1.vsix', 'release-notes.md'].map(key => [key, events.filter(e => e === key).length]));
     console.log('SIMULATED', label, 'exit', code, 'ms', simulation.elapsed(), 'last read limit ms',
         simulation.timeouts.at(-1) ?? 0, JSON.stringify(counts), errors[0] || 'OK');
+    assert.doesNotMatch([...errors, ...simulation.diagnostics].join(' '), /FAKE_SENSITIVE|::error/);
     assert.equal(code, failure ? 1 : 0);
     if (failure) {
         assert.match(errors[0], failure);
@@ -351,14 +360,18 @@ const githubSuccess = ['archive', 'baseline-get', 'approval', 'tag', 'gh-get', '
 for (const [label, listings, failure, reads, elapsed, firstReadMs = 0] of [
     ['old then verified', [oldListing, published], null, 2, 15000],
     ['wrong 64-digit digest', [wrongDigest], /Marketplace VSIX digest/, 1, 0],
+    ['duplicate receipt', [{ ...published, Versions: [...published.Versions, ...published.Versions] }], /duplicate store receipt/, 1, 0],
     ['missing digest', [{ ...published, ExtensionProperties: {} }], /Marketplace VSIX digest/, 1, 0],
     ['old until timeout', [oldListing], /visibility timeout/, 20, 300000],
     ['six seconds remaining', [...Array(19).fill(oldListing), published], null, 20, 294000, 9000],
-    ['unknown', [{}], /unknown state/, 1, 0],
+    ['unknown', [{}], /invalid Marketplace listing/, 1, 0],
+    ['bad JSON', ['<script class="jiContent">FAKE_SENSITIVE</script>'], /failed invalid/, 1, 0],
+    ['bad HTML', ['FAKE_SENSITIVE'], /unknown Marketplace response/, 1, 0],
+    ['curl nonzero', [Object.assign(new Error('FAKE_SENSITIVE'), { status: 22 })], /failed subprocess/, 1, 0],
     ['unexpected version', [market('4.2.2')], /Marketplace version/, 1, 0],
     ['wrong extension', [{ ...oldListing, MoreInfo: { VersionValue: previous } }], /Marketplace ID/, 1, 0],
     ['late response', [published], /visibility timeout/, 1, 300000, 300000],
-    ['read failed', [Object.assign(new Error(), { code: 'ETIMEDOUT' })], /ETIMEDOUT/, 1, 0]
+    ['read failed', [Object.assign(new Error(), { code: 'ETIMEDOUT' })], /failed timeout/, 1, 0]
 ]) {
     test('delivery entry with simulated I/O: ' + label, async t => {
         const sim = simulation(t, { listings, firstReadMs });
@@ -400,3 +413,100 @@ for (const [name, final, reason] of [
         checkExit('GitHub ' + name, sim, await sim.run('github'), reason, ['archive', 'baseline-get']);
     });
 }
+
+for (const [name, exit, label] of [
+    ['nonzero without code', { status: 1 }, /exit 1 signal -/],
+    ['signal', { status: null, signal: 'SIGKILL' }, /exit - signal SIGKILL/],
+    ['process timeout', { error: { code: 'ETIMEDOUT' } }, /timeout/],
+    ['no receipt', { status: 0 }, /exit 0 signal -/]
+]) {
+    test('publisher stops without readback or further writes on ' + name, async t => {
+        const secret = '::error::FAKE_SENSITIVE';
+        const child = { ...exit, output: [null, secret, secret, Buffer.from('package start 0 1\n' + secret)] };
+        const sim = simulation(t, { child });
+        checkExit(name, sim, await sim.run('marketplace'), /Publisher stopped/, beforeUpload);
+        assert.match(sim.diagnostics.join(' '), label);
+    });
+}
+
+test('GitHub create refuses redirection without a second write', async () => {
+    let calls = 0;
+    function fake(url, options, respond) {
+        calls++;
+        assert.equal(options.method, 'POST');
+        return { on() {}, end() { respond({ statusCode: 307, resume() {} }); } };
+    }
+    await assert.rejects(create('https://fake.invalid/', Buffer.from(''), 'application/json', 'fake', fake),
+        { statusCode: 307 });
+    assert.equal(calls, 1);
+});
+
+const { original, recoveryPins, checkIncident } = require('./recovery');
+const recovery = { operation: 'complete-3.1.1', version: '3.1.1', run: '51284373633', artifact: '17643585143' };
+const request = { ...ctx, CT_REQUEST: JSON.stringify(recovery) };
+const deployment = {
+    [master]: [tree, original.merge, revision], [revision]: [tree, original.merge],
+    [original.merge]: [original.tree, original.base, original.revision],
+    paths: ['.github/workflows/publish.yml', 'scripts/promotion/recovery.js'], mode: '100644'
+};
+function history(data) {
+    return (...args) => {
+        if (args[0] === 'show') return data[args.at(-1)].join(' ');
+        if (args[0] === 'rev-parse') return original.previousCommit;
+        if (args[0] === 'diff') return data.paths.join('\n');
+        assert.equal(args[0], 'ls-tree');
+        return data.paths.map(p => data.mode + ' blob ' + tree + '\t' + p).join('\n');
+    };
+}
+test('3.1.1 completion binds the original package and cannot enter the publisher', () => {
+    const pin = recoveryPins(recovery, master, history(deployment));
+    assert.equal(pin.merge, original.merge);
+    assert.equal(pin.sha256, 'ca355bd9ca1b4cfa981cf5752a9b6591fcc48f9fd8d3c7032d56bd86177b6d78');
+    assert.throws(() => verify('before-market', request, { git: history(deployment) }), /no upload/);
+    assert.throws(() => verify('preflight', { ...ctx,
+        CT_REQUEST: JSON.stringify({ ...recovery, operation: 'publish' }) }, io), /spent release/);
+    assert.throws(() => verify('reconcile', ctx, io), /recovery only/);
+    for (const name of ['version', 'run', 'artifact']) {
+        assert.throws(() => recoveryPins({ ...recovery, [name]: '1' }, master, history(deployment)), /recovery input/);
+    }
+    for (const change of [
+        d => d[master].push(tree), d => { d[master][1] = base; }, d => { d[revision][0] = revision; },
+        d => { d[original.merge][2] = revision; }, d => { d[original.merge][0] = tree; },
+        d => d.paths.push('src/extension.ts'), d => d.paths.push('scripts/promotion/other.js'),
+        d => { d.mode = '120000'; }
+    ]) {
+        const data = structuredClone(deployment);
+        change(data);
+        assert.throws(() => recoveryPins(recovery, master, history(data)), /deployment|original merge/);
+    }
+});
+
+test('completion requires one exact failure, its owner approval, one new run and no reruns', () => {
+    const current = { ...runs.workflow_runs[0], run_number: 2, workflow_id: 465102104,
+        status: 'in_progress', conclusion: null };
+    const prior = { ...current, id: 51295255776, head_sha: original.merge, run_number: 1,
+        status: 'completed', conclusion: 'failure' };
+    const oldJobs = [[158456275285, 'preflight', 'success'], [158456497347, 'marketplace', 'failure'],
+        [158457362794, 'release', 'skipped']].map(([id, name, conclusion]) => ({
+            id, name, conclusion, run_id: prior.id, run_attempt: 1, status: 'completed', head_sha: prior.head_sha
+        }));
+    const data = { list: { total_count: 2, workflow_runs: [current, prior] },
+        jobs: { total_count: 3, jobs: oldJobs }, approvals: [approval] };
+    const check = d => checkIncident(request, key => ({
+        '/actions/workflows/publish.yml/runs?per_page=100': d.list,
+        '/actions/runs/51295255776/attempts/1/jobs': d.jobs, '/actions/runs/51295255776/approvals': d.approvals
+    })[key], env.id);
+    check(data);
+    for (const change of [
+        d => d.list.total_count++, d => d.list.workflow_runs.push(current),
+        d => d.list.workflow_runs[0].run_number++, d => d.list.workflow_runs[1].run_attempt++,
+        d => { d.list.workflow_runs[1].conclusion = 'success'; }, d => { d.list.workflow_runs[1].actor.id++; },
+        d => { d.list.workflow_runs[1].head_sha = master; }, d => d.jobs.jobs.pop(),
+        d => { d.jobs.jobs[2].conclusion = 'success'; }, d => { d.jobs.jobs[1].run_attempt++; },
+        d => { d.approvals = []; }
+    ]) {
+        const copy = structuredClone(data);
+        change(copy);
+        assert.throws(() => check(copy), /incident|other publication|replay|approval/);
+    }
+});
