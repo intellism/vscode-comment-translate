@@ -1,11 +1,10 @@
 'use strict';
-// Assemble only. No publishing identity, marketplace call, Git write or execution of the candidate.
+// Preflight and assemble only. No publishing identity, marketplace call, Git write or execution of the candidate.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { checkReport } = require('./run-host');
 
 const sha = data => createHash('sha256').update(data).digest('hex');
 const text = file => fs.readFileSync(file, 'utf8');
@@ -48,7 +47,9 @@ function validateReports(inputs, manifest) {
 }
 
 function checkMatrix(inputs, manifest, sync) {
+    const { checkReport } = require('./run-host');
     const ids = new Set();
+    const previews = new Set();
     const checks = [];
     for (const [os, suites] of Object.entries(matrix)) {
         for (const suite of suites) {
@@ -74,7 +75,13 @@ function checkMatrix(inputs, manifest, sync) {
             assert.equal(report.entrySha256, entrySha256);
             assert.equal(report.platform, os);
             assert.equal(report.desktop, '1.150.0');
-            if (sync) sync.rules.verifyBinding(dir, sync.build, report, capture);
+            if (sync) {
+                const pixels = sync.rules.verifyBinding(dir, sync.build, report, capture);
+                if (capture) {
+                    assert.ok(pixels && !previews.has(pixels), 'duplicate preview');
+                    previews.add(pixels);
+                }
+            }
             assert.ok(!ids.has(report.runId), 'duplicate report');
             ids.add(report.runId);
             if (capture) {
@@ -91,7 +98,10 @@ function checkMatrix(inputs, manifest, sync) {
 }
 
 function versionMetadata(base, revision) {
-    assert.equal(git('diff', '--name-only', base, revision), 'CHANGELOG.md\npackage-lock.json\npackage.json');
+    const paths = ['CHANGELOG.md', 'package-lock.json', 'package.json'];
+    assert.equal(git('diff', '--no-renames', '--name-only', base, revision), paths.join('\n'), 'version-only change required');
+    const files = git('ls-tree', revision, '--', ...paths).split('\n');
+    assert.ok(files.length === paths.length && files.every(line => line.startsWith('100644 blob ')), 'version file mode');
     const read = (commit, file) => git('show', commit + ':' + file);
     const pkg = commit => JSON.parse(read(commit, 'package.json'));
     const lock = commit => JSON.parse(read(commit, 'package-lock.json'));
@@ -101,7 +111,7 @@ function versionMetadata(base, revision) {
     const tag = 'v' + before.version;
     assert.equal(git('merge-base', '--is-ancestor', 'refs/tags/' + tag, base), '');
     assert.equal(git('tag', '--list', 'v' + version), '', 'version already tagged');
-    assert.equal(git('rev-parse', 'origin/codex/release-' + version), revision, 'candidate moved');
+    assert.equal(git('rev-parse', '--verify', 'refs/remotes/origin/codex/release-' + version), revision, 'candidate moved');
     const log = read(revision, 'CHANGELOG.md');
     const section = notes(log, version);
     const previous = '## [' + before.version + ']';
@@ -111,24 +121,31 @@ function versionMetadata(base, revision) {
 }
 
 function main() {
+    const preflight = process.argv[2] === 'preflight';
     const { RUNNER_TEMP: root, GITHUB_SHA: driver, CT_REVISION: revision,
         CT_PARENTS: parents, CT_TREE_SHA: tree, CT_SHA256: sha256 } = process.env;
     for (const id of [revision, tree, driver]) assert.match(id, /^[0-9a-f]{40}$/);
-    assert.equal(git('rev-parse', 'HEAD'), driver);
+    const checkout = preflight ? revision : driver;
+    assert.equal(git('rev-parse', 'HEAD'), checkout);
+    assert.match(parents, /^[0-9a-f]{40}( [0-9a-f]{40})?$/, 'expected one or two parents');
     assert.equal(git('show', '-s', '--format=%T %P', revision), tree + ' ' + parents);
+    assert.equal(git('rev-parse', '--verify', 'refs/remotes/origin/master'), driver, 'master moved');
     let sync;
     if (parents.includes(' ')) {
         // A merge may only enter the isolated acceptance path. Never retry as a version bump.
         const rules = require('./icon-acceptance');
-        const history = rules.verifyHistory(process.env, driver);
-        sync = { rules, history, build: rules.buildIdentity(process.env) };
+        sync = { rules, history: rules.verifyHistory(process.env, checkout) };
     }
     const base = sync ? driver : parents;
-    assert.match(base, /^[0-9a-f]{40}$/);
-    assert.equal(git('rev-parse', 'origin/master'), base, 'master moved, prepare a fresh candidate');
+    assert.equal(driver, base, 'master moved, prepare a fresh candidate');
     const { version, tag, log, section } = sync
         ? versionMetadata(sync.history.versionBase, sync.history.versionHead)
         : versionMetadata(base, revision);
+    if (preflight) {
+        console.log(sync ? 'kind=icon' : 'kind=version');
+        return;
+    }
+    if (sync) sync.build = sync.rules.buildIdentity(process.env);
     const inputs = path.join(root, 'inputs');
     const file = path.join(inputs, 'checked-vsix', 'comment-translate.vsix');
     const notesSha256 = sha(section);

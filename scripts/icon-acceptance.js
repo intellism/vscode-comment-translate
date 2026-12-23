@@ -1,10 +1,10 @@
 'use strict';
-// This file also runs directly from the protected workflow commit before npm ci.
+// The protected workflow loads this module for merge preflight before npm ci.
 // Keep the preflight independent of the candidate, its modules and its scripts.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { crc32 } = require('node:zlib');
+const { crc32, inflateSync } = require('node:zlib');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -15,6 +15,8 @@ const engineering = 'codex/prepare-311-icon-acceptance';
 const fix = 'codex/fix-vsix-icon-size';
 const history = Object.freeze({
     start: 'ae0b97dcccdc33452b63a7cd9901844bb8926c39',
+    initial: '7f6e6bfedee5db6c39347d65da55278396de1810',
+    initialTree: 'dd0cf01669820ff4e52712037ca16cecf8ed7efd',
     icon: '8daae18355602cda2113266dbd1e196b7aadc091',
     iconTree: 'bc50288d3453b823a430b7f620283c518e16ff93',
     previous: '008012f76816c1f57c3e05846c77ed01fea72f2c',
@@ -28,6 +30,10 @@ const preparationFiles = [
     'docs/architecture.md', 'docs/release-acceptance.md', 'docs/release-policy.md',
     'scripts/acceptance-cases.js', 'scripts/icon-acceptance.js', 'scripts/icon-package-cases.py', 'scripts/icon-package.py',
     'scripts/release-prepare.js'
+];
+const correctionFiles = [
+    '.github/workflows/pr.yml', 'docs/release-acceptance.md', 'scripts/acceptance-cases.js',
+    'scripts/icon-acceptance.js', 'scripts/release-prepare.js'
 ];
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const read = file => fs.readFileSync(file);
@@ -74,11 +80,18 @@ function checkHistory({ driver, revision, tree, parents }, git, refs, pins) {
 
     const [driverTree, first, head, ...extra] = commit(driver);
     assert.ok(first === start && head && !extra.length, 'wrong engineering merge');
-    assert.deepEqual(commit(head), [driverTree, start], 'engineering history or merge edits');
+    assert.deepEqual(commit(pins.initial), [pins.initialTree, start], 'initial engineering history');
+    assert.deepEqual(commit(head), [driverTree, pins.initial], 'engineering history or merge edits');
     assert.equal(ref(engineering), head);
-    assert.equal(git('diff', '--no-renames', '--name-only', start, head), preparationFiles.join('\n'));
-    const files = git('ls-tree', head, '--', ...preparationFiles).split('\n');
-    assert.ok(files.length === preparationFiles.length && files.every(line => line.startsWith('100644 blob ')));
+    function scope(from, to, expected) {
+        assert.equal(git('diff', '--no-renames', '--name-only', from, to), expected.join('\n'), 'engineering scope');
+        const files = git('ls-tree', to, '--', ...expected).split('\n');
+        assert.ok(files.length === expected.length && files.every(line => line.startsWith('100644 blob ')),
+            'engineering modes');
+    }
+    scope(start, pins.initial, preparationFiles);
+    scope(pins.initial, head, correctionFiles);
+    scope(start, head, preparationFiles);
 
     assert.deepEqual(commit(versionMerge), [versionTree, versionBase, versionHead]);
     assert.deepEqual(commit(versionHead), [versionTree, versionBase]);
@@ -98,14 +111,15 @@ function checkHistory({ driver, revision, tree, parents }, git, refs, pins) {
     assert.ok(!refs.has('refs/tags/v3.1.1') && !refs.has('refs/tags/3.1.1'), 'existing target tag');
     assert.equal(refs.get('refs/pull/339/head'), revision, 'PR #339 moved');
     const matches = [...refs].filter(([ref, sha]) => /^refs\/pull\/[1-9]\d*\/head$/.test(ref) && sha === head);
-    assert.equal(matches.length, 1, 'missing or ambiguous engineering PR');
-    const engineeringPR = Number(matches[0][0].split('/')[2]);
+    assert.deepEqual(matches.map(([ref]) => ref), ['refs/pull/340/head'], 'missing, wrong or ambiguous PR #340');
     return { kind: 'icon-acceptance-3.1.1', repo, repository, owner, suite: 'release', candidatePR: 339,
-        engineeringPR, engineeringHead: head,
+        engineeringPR: 340, engineeringHead: head,
         driverTree, comparisonBase: driver, parents, ...pins };
 }
 
 function verifyHistory(env, checkout) {
+    // Reject any unrelated merge before even consulting the public refs.
+    assert.equal(env.CT_PARENTS, history.icon + ' ' + env.GITHUB_SHA, 'wrong sync parents');
     const data = dispatch(env, JSON.parse(read(env.GITHUB_EVENT_PATH)));
     assert.equal(git('rev-parse', 'HEAD'), checkout);
     return checkHistory(data, git, remoteRefs(), history);
@@ -121,31 +135,73 @@ function buildIdentity(env) {
         checkedArtifact: env.CT_CHECKED, checkedArchiveSha256: env.CT_ARCHIVE.replace(/^sha256:/, '') };
 }
 
+// Xvfb root captures are non-interlaced RGB8. Compare decoded pixels, not metadata
+// or compression. This rejects blank and repeated frames, not visual regressions.
+function previewPixels(png) {
+    assert.equal(png.subarray(0, 29).toString('hex'), '89504e470d0a1a0a0000000d4948445200000640000003e80802000000');
+    const parts = [];
+    let complete = false, ended = false;
+    for (let start = 8; start < png.length;) {
+        const length = png.readUInt32BE(start);
+        const type = png.toString('latin1', start + 4, start + 8);
+        const end = start + 8 + length;
+        assert.match(type, /^[a-zA-Z]{2}[A-Z][a-zA-Z]$/);
+        assert.ok(end + 4 <= png.length);
+        assert.equal(crc32(png.subarray(start + 4, end)), png.readUInt32BE(end));
+        if (type === 'IDAT') {
+            assert.ok(!ended);
+            parts.push(png.subarray(start + 8, end));
+        } else if (type === 'IEND') {
+            complete = length === 0 && end + 4 === png.length;
+            break;
+        } else if (start !== 8) {
+            assert.match(type, /^[a-z]/, 'unexpected critical PNG chunk');
+            if (parts.length) ended = true;
+        }
+        start = end + 4;
+    }
+    assert.ok(complete && parts.length, 'incomplete preview');
+    const stride = 1600 * 3, size = (stride + 1) * 1000;
+    const compressed = Buffer.concat(parts);
+    const { buffer, engine } = inflateSync(compressed, { info: true, maxOutputLength: size });
+    assert.equal(engine.bytesWritten, compressed.length);
+    assert.equal(buffer.length, size);
+    const pixels = Buffer.alloc(stride * 1000);
+    const colors = new Uint32Array(4096);
+    let pos = 0;
+    for (let row = 0; row < pixels.length; row += stride) {
+        const filter = buffer[pos++];
+        assert.ok(filter <= 4, 'invalid PNG filter');
+        for (let i = row; i < row + stride; i++) {
+            const a = i >= row + 3 ? pixels[i - 3] : 0;
+            const b = row ? pixels[i - stride] : 0;
+            const c = row && i >= row + 3 ? pixels[i - stride - 3] : 0;
+            let predictor = 0;
+            if (filter === 1) predictor = a;
+            if (filter === 2) predictor = b;
+            if (filter === 3) predictor = (a + b) >> 1;
+            if (filter === 4) {
+                const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+                predictor = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+            }
+            pixels[i] = buffer[pos++] + predictor;
+        }
+        for (let i = row; i < row + stride; i += 3) {
+            colors[((pixels[i] >> 4) << 8) | (pixels[i + 1] & 240) | (pixels[i + 2] >> 4)]++;
+        }
+    }
+    // At least eight coarse colors and more than 0.1% outside the dominant one.
+    assert.ok(colors.filter(Boolean).length >= 8 && Math.max(...colors) < 1600 * 999, 'blank preview');
+    return sha(pixels);
+}
+
 function binding(dir, build, capture) {
     const hash = name => sha(read(path.join(dir, name)));
     const proof = { ...build, candidateSha256: hash('candidate.json'), reportSha256: hash('report.json') };
     if (capture) {
         const png = read(path.join(dir, 'preview.png'));
-        assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-        assert.equal(png.readUInt32BE(8), 13);
-        assert.equal(png.toString('latin1', 12, 16), 'IHDR');
-        assert.equal(png.readUInt32BE(16), 1600);
-        assert.equal(png.readUInt32BE(20), 1000);
-        let data = false, complete = false;
-        for (let start = 8; start < png.length;) {
-            const length = png.readUInt32BE(start);
-            const type = png.toString('latin1', start + 4, start + 8);
-            const end = start + 8 + length;
-            assert.equal(crc32(png.subarray(start + 4, end)), png.readUInt32BE(end));
-            if (type === 'IDAT' && length) data = true;
-            if (type === 'IEND') {
-                complete = length === 0 && end + 4 === png.length;
-                break;
-            }
-            start = end + 4;
-        }
-        assert.ok(data && complete, 'incomplete preview');
         proof.previewSha256 = sha(png);
+        proof.previewPixelsSha256 = previewPixels(png);
     }
     return proof;
 }
@@ -159,8 +215,64 @@ function inventory(dir, names) {
     }
 }
 
+// Replay the deterministic driver checks on retained JSON. Installation paths
+// and files on the now-disposed desktop were checked there by classify().
+function verifyPhase(record, capture) {
+    const { phase, requests, commands, preview } = record;
+    const { checkFence, checkInline, checkLoads, fence, inline, translate } = require('../test/host/driver/cases');
+    const { cld3Digest, paragraphs } = require('../test/host/driver/evidence');
+    const source = (name, text) => ({ name, sha256: sha(text),
+        eol: text.includes('\r\n') ? 'CRLF' : 'LF', unchanged: true });
+    assert.equal(record.installed.active, true);
+    assert.ok(Array.isArray(commands) && commands.includes('commentTranslate.openMarkdownTranslatePreview') &&
+        commands.includes('commentTranslate.select'));
+    assert.ok(Array.isArray(requests) && requests.every(r => r.from === 'auto' && r.to === 'zh-CN'));
+    assert.equal(Boolean(record.editor), phase === 'editor');
+    assert.equal(Boolean(record.hover), phase === 'smoke' || phase === '328');
+    assert.equal(Boolean(record.wasm), phase === '328');
+    assert.equal(Boolean(preview), !['editor', '328'].includes(phase));
+    if (phase === 'editor') return require('../test/host/driver/editor').verify(record, source);
+
+    const sources = [], inputs = [];
+    if (record.hover) {
+        sources.push(source('hover.txt', 'Test\n'));
+        assert.deepEqual(record.hover.map(h => h.round), phase === '328' ? ['cold', 'warm'] : ['smoke']);
+        for (const hover of record.hover) {
+            const lines = paragraphs(hover.round);
+            inputs.push(lines.join('\n'));
+            assert.equal(hover.translated, lines.length);
+            const actual = hover.values.flatMap(value =>
+                value.match(/LOCAL Read the full description for the \w+ sample number \d+\./g) || []);
+            assert.deepEqual(actual, lines.map(line => 'LOCAL ' + line));
+        }
+        if (phase === '328') {
+            const [cold, warm] = record.hover.map(h => h.initializations);
+            assert.equal(cold, 1);
+            assert.equal(checkLoads(cold, warm), null);
+            assert.deepEqual(record.wasm, { sha256: cld3Digest, starts: 1, completed: 1, beforeFirstCompletion: 1 });
+        }
+    }
+    if (preview) {
+        const isInline = phase === '319';
+        sources.push(source('preview.md', (isInline ? inline : fence).join(phase === '316' ? '\r\n' : '\n')));
+        assert.match(preview.uri, /^translated-markdown:\/\/preview\/.+\/preview\.md\?/);
+        if (isInline) {
+            const loading = inline.map(line => line ? line + ' <span class="ct-loading"></span>' : '');
+            assert.ok(preview.loading.endsWith(loading.join('\n')), 'missing inline loading snapshot');
+        }
+        assert.equal(isInline ? checkInline(preview) : checkFence(preview, phase === '316'), null);
+        assert.equal(preview.rawSha256, sha(preview.final));
+        assert.equal(preview.screenshot, capture ? 'preview.png' : undefined);
+        if (isInline || capture) assert.equal(preview.rendered.text.replace(/\r\n/g, '\n').trimEnd(), preview.final);
+        inputs.push(...preview.requests);
+    }
+    assert.deepEqual(record.sources, sources);
+    assert.deepEqual(requests.map(r => [r.text, r.response]), inputs.map(text => [text, translate(text)]));
+}
+
 function verifyBinding(dir, build, report, capture) {
-    assert.deepEqual(JSON.parse(read(path.join(dir, 'binding.json'))), binding(dir, build, capture));
+    const proof = binding(dir, build, capture);
+    assert.deepEqual(JSON.parse(read(path.join(dir, 'binding.json'))), proof);
     assert.match(report.runId, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
     assert.equal(report.arch, 'x64');
     assert.equal(report.node, 'v24.13.0');
@@ -172,8 +284,9 @@ function verifyBinding(dir, build, report, capture) {
         assert.equal(paths.basename(installed), 'intellsmi.comment-translate-3.1.1');
         assert.equal(paths.basename(paths.dirname(installed)), 'extensions');
         assert.equal(paths.basename(paths.dirname(paths.dirname(installed))), phase.phase);
-        assert.ok(phase.sources.every(source => source.unchanged === true && /^[a-f0-9]{64}$/.test(source.sha256)));
+        verifyPhase(phase, capture && phase.phase === report.suite);
     }
+    return proof.previewPixelsSha256;
 }
 
 function inspect(file, expected) {
@@ -193,21 +306,18 @@ function inspect(file, expected) {
 
 if (require.main === module) {
     const env = process.env;
-    if (process.argv[2] === 'preflight') {
-        verifyHistory(env, env.CT_REVISION);
+    assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA);
+    if (process.argv[2] === 'inspect') {
+        inspect(path.join(env.RUNNER_TEMP, 'input', 'comment-translate.vsix'), env.CT_SHA256);
     } else {
-        assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA);
-        if (process.argv[2] === 'inspect') {
-            inspect(path.join(env.RUNNER_TEMP, 'input', 'comment-translate.vsix'), env.CT_SHA256);
-        } else {
-            assert.equal(process.argv[2], 'bind');
-            const dir = path.join(env.RUNNER_TEMP, 'evidence');
-            const capture = fs.existsSync(path.join(dir, 'preview.png'));
-            inventory(dir, ['candidate.json', 'report.json', ...(capture ? ['preview.png'] : [])]);
-            const proof = binding(dir, buildIdentity(env), capture);
-            fs.writeFileSync(path.join(dir, 'binding.json'), JSON.stringify(proof, null, 2), { flag: 'wx' });
-        }
+        assert.equal(process.argv[2], 'bind');
+        const dir = path.join(env.RUNNER_TEMP, 'evidence');
+        const capture = fs.existsSync(path.join(dir, 'preview.png'));
+        inventory(dir, ['candidate.json', 'report.json', ...(capture ? ['preview.png'] : [])]);
+        const proof = binding(dir, buildIdentity(env), capture);
+        fs.writeFileSync(path.join(dir, 'binding.json'), JSON.stringify(proof, null, 2), { flag: 'wx' });
     }
 }
 
-module.exports = { checkHistory, dispatch, verifyHistory, inspect, inventory, buildIdentity, verifyBinding, binding };
+module.exports = { checkHistory, dispatch, verifyHistory, inspect, inventory, buildIdentity, verifyBinding, binding,
+    verifyPhase, previewPixels };

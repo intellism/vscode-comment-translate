@@ -72,6 +72,7 @@ jobs:
       revision: ${{ steps.identity.outputs.revision }}
       tree: ${{ steps.identity.outputs.tree }}
       parents: ${{ steps.identity.outputs.parents }}
+      kind: ${{ steps.admission.outputs.kind }}
       digest: ${{ steps.fingerprint.outputs.digest }}
       checked: ${{ steps.checked.outputs.artifact-id }}
       archive: ${{ steps.checked.outputs.artifact-digest }}
@@ -81,15 +82,16 @@ jobs:
         env:
           REVISION: ${{ inputs.revision }}
         run: '[[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]'
+      # Set up Node before a candidate .npmrc can affect tool discovery.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.13.0'
+          package-manager-cache: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
           fetch-depth: ${{ inputs.suite == 'release' && '0' || '1' }}
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: '24.13.0'
-          package-manager-cache: false
       - name: Record the tested revision
         id: identity
         env:
@@ -106,8 +108,9 @@ jobs:
           echo "parents=$parents" | tee -a "$GITHUB_OUTPUT"
           echo "PR=$PR_NUMBER base=$BASE head=$HEAD_SHA checkout=$(git rev-parse HEAD) workflow=$WORKFLOW_SHA"
           node --version
-      - name: Verify a release merge with the protected driver before running candidate code
-        if: inputs.suite == 'release' && contains(steps.identity.outputs.parents, ' ')
+      - name: Admit the release candidate with the protected driver
+        id: admission
+        if: github.event_name == 'workflow_dispatch' && inputs.suite == 'release'
         env:
           CT_REVISION: ${{ steps.identity.outputs.revision }}
           CT_TREE_SHA: ${{ steps.identity.outputs.tree }}
@@ -115,15 +118,22 @@ jobs:
         run: |
           test "$GITHUB_REF" = refs/heads/master
           test "$GITHUB_REF_PROTECTED" = true
-          git show "$GITHUB_SHA:scripts/icon-acceptance.js" > "$RUNNER_TEMP/icon-acceptance.js"
-          node "$RUNNER_TEMP/icon-acceptance.js" preflight
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          driver="$RUNNER_TEMP/release-driver/scripts"
+          mkdir -p "$driver"
+          git show "$GITHUB_SHA:scripts/check-outcomes.js" > "$driver/check-outcomes.js"
+          git show "$GITHUB_SHA:scripts/release-prepare.js" > "$driver/release-prepare.js"
+          if [[ "$CT_PARENTS" == *" "* ]]; then
+            git show "$GITHUB_SHA:scripts/icon-acceptance.js" > "$driver/icon-acceptance.js"
+          fi
+          node "$driver/release-prepare.js" preflight >> "$GITHUB_OUTPUT"
       - run: npm --version
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Check types, lint, repository rules and all Jest results
         id: checks
         run: npm run check
       - name: Exercise release assembly offline
-        if: github.event_name != 'workflow_dispatch' || (inputs.suite == 'release' && contains(steps.identity.outputs.parents, ' '))
+        if: github.event_name != 'workflow_dispatch' || steps.admission.outputs.kind == 'icon'
         run: node --test scripts/acceptance-cases.js
       - name: Check the update-only publisher with synthetic offline services
         run: |
@@ -150,6 +160,8 @@ jobs:
           retention-days: 14
       - name: Require all checks to have run
         if: always()
+        # Even a rejected release reaches this step. Never run its checkout here.
+        working-directory: ${{ inputs.suite == 'release' && format('{0}/release-driver', runner.temp) || github.workspace }}
         env:
           CHECKS: ${{ steps.checks.outcome }}
           PACKAGE: ${{ steps.package.outcome }}
@@ -198,7 +210,7 @@ jobs:
           fi
           test -n "$(fc-list :charset=ff1a family)"
       - name: Check the icon package with the driver before installation
-        if: inputs.suite == 'release' && contains(needs.build.outputs.parents, ' ')
+        if: inputs.suite == 'release' && needs.build.outputs.kind == 'icon'
         env:
           CT_SHA256: ${{ needs.build.outputs.digest }}
         run: node scripts/icon-acceptance.js inspect
@@ -211,7 +223,7 @@ jobs:
           CT_SUITE: ${{ matrix.suite }}
         run: node scripts/run-host.js
       - name: Bind the installed merge evidence to this build and attempt
-        if: inputs.suite == 'release' && contains(needs.build.outputs.parents, ' ')
+        if: inputs.suite == 'release' && needs.build.outputs.kind == 'icon'
         env:
           CT_CHECKED: ${{ needs.build.outputs.checked }}
           CT_ARCHIVE: ${{ needs.build.outputs.archive }}
