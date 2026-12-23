@@ -67,3 +67,5 @@ Inspect `report.json`, installation and desktop logs in the output directory. Ma
 For Linux 316 and 319 only, `CT_CAPTURE_DESKTOP=1` requires an isolated `xvfb-run -a` display and ImageMagick. After the Markdown renderer receives the final text and a preview tab is visible, the driver allows time to paint and captures `preview.png`. Review the image for layout claims. Hover output and virtual text establish API behavior. Report omitted checks, including visual inspection and live services. See [test guidance](../test/AGENTS.md).
 
 For a version candidate, run the manual `release` suite in [release acceptance](release-acceptance.md). It adds smoke and editing checks to the targeted regression suites. The `all` option remains limited to the three historical regressions.
+
+For release CI, run `npm run check` and `node --test scripts/promotion/synthetic.js` with Node 24.13.0 and Python 3.10+ on Linux or macOS. The latter exercises the actual verifier and visibility loop with synthetic archives, HTTP responses, Git history and virtual time. The [read-only rehearsal](publishing.md) additionally exercises the accepted archive and adversarial copies on a hosted runner.

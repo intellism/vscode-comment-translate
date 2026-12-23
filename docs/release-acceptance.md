@@ -1,5 +1,7 @@
 # Release acceptance
 
+Preparation grants no delivery permission. For a future [Marketplace and GitHub release](publishing.md), run preparation as the repository owner from protected master at the candidate's exact parent. An earlier driver branch rehearsal cannot be promoted. Keep the candidate branch until delivery and reconciliation finish.
+
 Start on the trusted driver revision. Verify the candidate is the only commit on top of current master, the release branch points to its full SHA and its diff meets the [policy](release-policy.md). With an authorized candidate, select **Checks → Run workflow → release** with the 40-character candidate SHA. The driver ref is master after the workflow lands. When reviewing a proposed driver, verify and pin the reviewed ref separately.
 
 ```sh
