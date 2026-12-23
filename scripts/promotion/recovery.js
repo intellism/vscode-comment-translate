@@ -20,6 +20,8 @@ const initialTree = 'ef257a657ea36d24f012b8b2e6242286da355fa9';
 const correction = 'c9f700be665f9ff40f3189be5a85c30523951f49';
 const deployedFix = 'ed0141fd3c7c123d4753292463b63113a4bb32af';
 const fixTree = '7430e2cf68f484bb6b8d1f95ecaef2b3350104d1';
+const recoveryStart = '7ddda159cc16ca44fe72f7ad6c7c7f101ce177bc';
+const recoveryTree = '9f51b2d501ccda8b40acf6cc4f5ea0cd783a2712';
 const baselineDigest = '867dc6d9aacdaf72d630e78c2e445d47f1935a86de733688cc6239f71f7fa0af';
 const shared = [
     'docs/publishing.md', 'scripts/governance.test.js',
@@ -31,11 +33,12 @@ const initialFiles = [
     ...['deliver.js', 'policy.js', 'verify.js', 'visibility.js'].map(file => 'scripts/promotion/' + file)
 ].sort();
 const correctionFiles = [...shared, 'scripts/promotion/archive.py'].sort();
-const recoveryFiles = [
-    '.github/workflows/publish.yml', 'docs/publishing.md', 'scripts/governance.test.js',
+const guardFiles = [
+    'docs/publishing.md',
     ...['recovery.js', 'synthetic.js', 'verify.js', 'tools/marketplace.js', 'tools/offline.js',
         'tools/fake-runner.js'].map(file => 'scripts/promotion/' + file)
 ].sort();
+const recoveryFiles = [...guardFiles, '.github/workflows/publish.yml', 'scripts/governance.test.js'].sort();
 
 function checkDelta(git, from, to, expected) {
     const paths = git('diff', '--no-renames', '--name-only', from, to).split('\n');
@@ -66,12 +69,14 @@ function recoveryPins(request, deployment, git) {
     checkDelta(git, merge, initial, initialFiles);
     checkDelta(git, initial, correction, correctionFiles);
 
-    // Bind the only new commit to its reviewed PR ref, even if the branch is deleted.
+    // One pinned recovery commit and one direct correction at the reviewed PR head.
+    assert.deepEqual(history(recoveryStart), [recoveryTree, deployedFix], 'recovery initial commit');
+    checkDelta(git, deployedFix, recoveryStart, recoveryFiles);
     const [deployed, first, head, ...rest] = history(deployment);
     assert.ok(first === deployedFix && /^[a-f0-9]{40}$/.test(head) && !rest.length, 'deployment parents');
     checkHead(338, head);
-    assert.deepEqual(history(head), [deployed, deployedFix], 'deployment tree or history');
-    checkDelta(git, deployedFix, head, recoveryFiles);
+    assert.deepEqual(history(head), [deployed, recoveryStart], 'deployment tree or history');
+    checkDelta(git, recoveryStart, head, guardFiles);
     return { ...original, operation: request.operation, driver: base, driverRef: 'master',
         previousTag: 'v3.1.0', marketplace: '3.1.0' };
 }
@@ -99,9 +104,10 @@ function checkRecoveryMarket(pin, phase, market, readTarget) {
         assert.equal(market.ExtensionProperties?.['Microsoft.VisualStudio.Services.VsixSha256'],
             baselineDigest, 'changed public baseline');
         // A visible package or an inconclusive read vetoes upload. A 404 cannot establish non-receipt.
-        assert.equal(readTarget().status, 404, 'public target not clear');
+        const target = readTarget(true);
+        assert.ok(target.status === 404 && target.assetMissing === true, 'public target not clear');
     } else {
-        const target = readTarget();
+        const target = readTarget(false);
         assert.ok(target.status === 200 && target.digest === pin.sha256, 'public package mismatch');
     }
 }

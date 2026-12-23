@@ -57,6 +57,8 @@ class RecoveryGallery extends GalleryApi {
 }
 
 function checkPublisherView(item) {
+    // This field is absent from the pinned SDK's model. Require it on the wire.
+    assert.ok(Object.hasOwn(item, 'versionsTruncated') && item.versionsTruncated === false);
     assert.ok(item.publisher.publisherName === publisher && item.extensionName === name);
     const { Public, Validated, MultiVersion } = PublishedExtensionFlags;
     if (typeof item.flags === 'string') {

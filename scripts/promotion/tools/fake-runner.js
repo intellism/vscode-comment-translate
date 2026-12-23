@@ -29,10 +29,15 @@ function publisherView() {
     const baseline = { version: previous, flags: 'validated', targetPlatform: null,
         properties: [{ key: 'Microsoft.VisualStudio.Code.Engine', value: '^1.92.0' }] };
     const older = { version: '3.0.0', flags: 1, targetPlatform: 'linux-x64' };
-    const view = { ...item, flags: 'validated, public, multiVersion', presentInConflictList: 'False',
+    const view = { ...item, flags: 'validated, public, multiVersion', presentInConflictList: 'False', versionsTruncated: false,
         versions: [baseline, older] };
     switch (fault) {
-        case 'numeric': view.flags = 260; break;
+        case 'numeric': view.flags = 260; delete baseline.targetPlatform; break;
+        case 'truncated': view.versionsTruncated = true; break;
+        case 'missing-truncation': delete view.versionsTruncated; break;
+        case 'string-truncation': view.versionsTruncated = 'false'; break;
+        case 'numeric-truncation': view.versionsTruncated = 0; break;
+        case 'null-truncation': view.versionsTruncated = null; break;
         case 'pending': older.flags = 'none'; break;
         case 'missing-flags': delete older.flags; break;
         case 'unknown-flag': older.flags += ',future'; break;

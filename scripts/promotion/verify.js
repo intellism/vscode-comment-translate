@@ -1,7 +1,7 @@
 'use strict';
 // Shared by rehearsal, preflight and each protected handoff. All remote operations here are reads.
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { checkVersion, notes, validateReports } = require('../release-prepare');
@@ -136,14 +136,45 @@ function readMarket(timeout = 10000) {
     return parseListing(html);
 }
 
-// Fixed public endpoint. Decode HTTP compression before hashing the VSIX. Never follow redirects.
-function readTarget() {
-    const response = execFileSync('curl', ['-qsS', '--compressed', '--proto', '=https', '--max-time', '45',
-        '--max-filesize', '16777216', '--write-out', '%{http_code}',
-        'https://marketplace.visualstudio.com/_apis/public/gallery/publishers/intellsmi/vsextensions/comment-translate/3.1.1/vspackage'
-    ], options);
-    const status = Number(response.subarray(-3).toString());
-    return { status, digest: status === 200 ? sha(response.subarray(0, -3)) : undefined };
+// Keep transfer metadata separate from untrusted bytes. Never print either stream.
+function readTarget(expectMissing, run = spawnSync) {
+    const url = 'https://marketplace.visualstudio.com/_apis/public/gallery/publishers/intellsmi/vsextensions/comment-translate/3.1.1/vspackage';
+    const limit = expectMissing ? 8192 : options.maxBuffer;
+    try {
+        const args = ['-qs', '--compressed', '--proto', '=https', '--max-redirs', '0',
+            '--max-time', '45', '--max-filesize', String(limit), '--write-out',
+            '%{stderr}%{http_code} %{num_redirects} %{url_effective}\n%{header_json}', url];
+        const result = run('curl', args, { ...options, env: { PATH: process.env.PATH }, maxBuffer: limit + 16384 });
+        const { stdout, stderr } = result;
+        assert.ok(!result.error && result.status === 0 && result.signal === null);
+        assert.ok(stdout.length > 0 && stdout.length <= limit && stderr.length <= 16384);
+        const decode = bytes => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+        const metadata = decode(stderr);
+        const expected = (expectMissing ? '404' : '200') + ' 0 ' + url + '\n';
+        assert.ok(metadata.startsWith(expected));
+        const headers = JSON.parse(metadata.slice(expected.length));
+        assert.ok(headers && typeof headers === 'object' && !Array.isArray(headers) &&
+            !Object.hasOwn(headers, 'location') && !Object.hasOwn(headers, 'content-range'));
+        if (!expectMissing) return { status: 200, digest: sha(stdout) };
+
+        const types = headers['content-type'];
+        assert.ok(Array.isArray(types) && types.length === 1 && typeof types[0] === 'string' &&
+            /^application\/json;\s*charset=utf-8$/i.test(types[0]));
+        const text = decode(stdout);
+        const body = JSON.parse(text);
+        const key = 'ExtensionAssetNotFoundException';
+        const api = 'Microsoft.VisualStudio.Services.Gallery.WebApi';
+        // Require the observed compact representation too. JSON.parse alone accepts duplicate keys.
+        assert.ok(JSON.stringify(body) === text);
+        assert.deepEqual(Object.keys(body).sort(), ['$id', 'errorCode', 'eventId', 'innerException', 'message', 'typeKey', 'typeName']);
+        assert.ok(body.typeKey === key && body.typeName === api + '.' + key + ', ' + api &&
+            body.errorCode === 0 && body.innerException === null && Number.isSafeInteger(body.eventId) &&
+            typeof body.$id === 'string' && body.$id && typeof body.message === 'string' && body.message.trim());
+        return { status: 404, assetMissing: true };
+    } catch {
+        // Parser and subprocess exceptions may contain the response, URL or request metadata.
+        assert.fail('invalid public package response');
+    }
 }
 
 function checkRemote(pin, ctx, phase, { get, git }) {

@@ -50,7 +50,8 @@ for (const [fault, events, label] of [
     ['numeric', reads + ' PUT', 'accepted ok'],
     ['query', reads, 'query http HTTP 403'],
     ['missing', reads, 'query http HTTP 404'],
-    ...['pending', 'missing-flags', 'unknown-flag', 'rejected', 'locked', 'unpublished', 'missing-conflict',
+    ...['truncated', 'missing-truncation', 'string-truncation', 'numeric-truncation', 'null-truncation',
+        'pending', 'missing-flags', 'unknown-flag', 'rejected', 'locked', 'unpublished', 'missing-conflict',
         'conflict', 'bad-platform', 'platform-target', 'existing', 'platform-baseline', 'duplicate-baseline',
         'missing-properties', 'prerelease', 'bad-digest', 'wrong-owner', 'wrong', 'broken']
         .map(fault => [fault, reads, 'query invalid']),
@@ -65,9 +66,9 @@ for (const [fault, events, label] of [
         const result = simulate('recover', fault, recoveryFile);
         const lines = [];
         const report = () => publisherResult(result, 0, (...args) => lines.push(args.join(' ')));
+        assert.equal(readTrace(result), events);
         if (label === 'accepted ok') report();
         else assert.throws(report, /Publisher stopped/);
-        assert.equal(readTrace(result), events);
         assert.match(lines.join('\n'), new RegExp(label));
         assert.doesNotMatch(lines.join('\n'), /DO_NOT_COPY|https?:|::error|Bearer|FederatedToken/);
         console.log('SIMULATED recovery', fault, events, label);
