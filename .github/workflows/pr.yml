@@ -1,222 +1,373 @@
 name: Checks
-run-name: ${{ inputs.revision && format('VSIX {0} · {1}', inputs.suite, inputs.revision) || github.event.pull_request.title || github.ref_name }}
+run-name: Supplemental installed VSIX checks · 8daae18355602cda2113266dbd1e196b7aadc091
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-  push:
-    branches: [master]
   workflow_dispatch:
-    inputs:
-      revision:
-        description: Full candidate commit SHA (defaults to the workflow revision)
-        type: string
-        required: false
-      suite:
-        description: Installed VSIX scenario (release requires a version-only commit)
-        type: choice
-        options: [smoke, '316', '319', '328', all, release, rehearse]
-        default: smoke
 
 permissions:
+  actions: read
   contents: read
 
-concurrency:
-  group: comment-translate-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  rehearse:
-    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'rehearse'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - name: Require a reviewed workflow ref and no candidate override
-        env:
-          REVISION: ${{ inputs.revision }}
-        run: |
-          test -z "$REVISION"
-          test "$GITHUB_REPOSITORY_ID" = 153733322
-          test "$GITHUB_REF_TYPE" = branch
-          test "$GITHUB_RUN_ATTEMPT" = 1
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          fetch-depth: 0
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /scripts/promotion/
-            /scripts/release-prepare.js
-            /scripts/run-host.js
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: '24.13.0'
-          package-manager-cache: false
-      - name: Exercise a future single-owner release with synthetic read responses
-        run: node --test scripts/promotion/synthetic.js
-      - name: Verify original artifact and exercise refusal cases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/promotion/verify.js rehearse
-
-  build:
-    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'rehearse'
-    name: Comment Translate / build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      revision: ${{ steps.identity.outputs.revision }}
-      tree: ${{ steps.identity.outputs.tree }}
-      parents: ${{ steps.identity.outputs.parents }}
-      digest: ${{ steps.fingerprint.outputs.digest }}
-    steps:
-      - name: Require an immutable candidate
-        if: inputs.revision != ''
-        env:
-          REVISION: ${{ inputs.revision }}
-        run: '[[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]'
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ inputs.revision || github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: '24.13.0'
-          package-manager-cache: false
-      - name: Record the tested revision
-        id: identity
-        env:
-          REVISION: ${{ inputs.revision || github.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
-          git log -1 --format='tree=%T' | tee -a "$GITHUB_OUTPUT"
-          parents=$(git cat-file -p HEAD | sed -n '/^$/q; s/^parent //p' | paste -sd ' ' -)
-          echo "parents=$parents" | tee -a "$GITHUB_OUTPUT"
-          echo "PR=$PR_NUMBER base=$BASE head=$HEAD_SHA checkout=$(git rev-parse HEAD) workflow=$WORKFLOW_SHA"
-          node --version
-          npm --version
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Check types, lint, repository rules and all Jest results
-        id: checks
-        run: npm run check
-      - name: Check the update-only publisher with synthetic offline services
-        run: |
-          npm ci --prefix scripts/promotion/tools --ignore-scripts --no-audit --no-fund
-          node --test scripts/promotion/synthetic.js scripts/promotion/tools/offline.js
-      - name: Build the production VSIX
-        id: package
-        run: npm exec --yes --ignore-scripts --package=@vscode/vsce@3.7.1 -- vsce package --out "$RUNNER_TEMP/comment-translate.vsix"
-      - name: Verify the packaged files
-        id: archive
-        run: npm run check:vsix -- "$RUNNER_TEMP/comment-translate.vsix"
-      - name: Identify the verified VSIX
-        id: fingerprint
-        run: |
-          digest=$(sha256sum "$RUNNER_TEMP/comment-translate.vsix" | cut -d ' ' -f 1)
-          echo "Verified VSIX SHA-256 $digest"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: checked-vsix
-          path: ${{ runner.temp }}/comment-translate.vsix
-          if-no-files-found: error
-          retention-days: 14
-      - name: Require all checks to have run
-        if: always()
-        env:
-          CHECKS: ${{ steps.checks.outcome }}
-          PACKAGE: ${{ steps.package.outcome }}
-          ARCHIVE: ${{ steps.archive.outcome }}
-        run: node scripts/check-outcomes.js
-
-  host:
-    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'rehearse'
-    needs: build
+  supplemental:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'intellism/vscode-comment-translate' &&
+      github.repository_id == '153733322' && github.repository_owner_id == '442894' &&
+      github.actor == 'intellism' && github.actor_id == '442894' &&
+      github.triggering_actor == 'intellism' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/codex/ct-311-icon-host-checks' &&
+      github.workflow_ref == 'intellism/vscode-comment-translate/.github/workflows/pr.yml@refs/heads/codex/ct-311-icon-host-checks' &&
+      github.workflow_sha == github.sha
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(inputs.suite == 'release' && '["smoke","editor","316","319","328"]' || inputs.suite == 'all' && '["316","319","328"]' || format('["{0}"]', inputs.suite || 'smoke')) }}
-        os: [ubuntu-latest]
-        include: ${{ fromJSON(inputs.suite == 'release' && '[{"suite":"316","os":"windows-latest"},{"suite":"smoke","os":"windows-latest"},{"suite":"editor","os":"windows-latest"}]' || (inputs.suite == '316' || inputs.suite == 'all') && '[{"suite":"316","os":"windows-latest"}]' || '[]') }}
-    name: VS Code / ${{ matrix.suite }} / ${{ matrix.os }}
+        os: [ubuntu-latest, windows-latest]
+        suite: [smoke, editor]
+    name: Supplemental / ${{ matrix.suite }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 15
+    env:
+      CT_SUITE: ${{ matrix.suite }}
+      CT_VSCODE_VERSION: '1.150.0'
+      CT_BASE_SHA: ae0b97dcccdc33452b63a7cd9901844bb8926c39
+      CT_REVISION: 8daae18355602cda2113266dbd1e196b7aadc091
+      CT_TREE_SHA: bc50288d3453b823a430b7f620283c518e16ff93
+      CT_ARCHIVE: f2126d2724ed9faebe450a50a075d2e7b1d98505dbfbe58190c4d395fd171e0e
+      CT_SHA256: 97fc103fcb07f2a4f54ae0041e7497a588b418cf905e72e60659f1fb991127bb
+      CT_ENTRY: 72f58820f6acaac9e43c0aa67b71771269cdeafc40cbd548cf88a0170099daf0
     steps:
-      # Always load the driver from the workflow revision, even when replaying an older PR.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Check out the trusted driver only
+        id: driver
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.sha }}
+          ref: ae0b97dcccdc33452b63a7cd9901844bb8926c39
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /test/host/
+            /scripts/run-host.js
+            /scripts/promotion/archive.py
+
+      - name: Bind both runs and download the original archive
+        id: source
+        shell: python -I -B {0}
+        env:
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          import hashlib, http.client, json, os, re
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          env = os.environ
+          token = env.pop('READ_TOKEN')
+          repo, rid, owner = 'intellism/vscode-comment-translate', 153733322, 442894
+          branch = 'codex/ct-311-icon-host-checks'
+          workflow, path = 463591021, '.github/workflows/pr.yml'
+          run, artifact = 51330660698, 17661433918
+          base, revision, tree = env['CT_BASE_SHA'], env['CT_REVISION'], env['CT_TREE_SHA']
+          archive = env['CT_ARCHIVE']
+          root = Path(env['RUNNER_TEMP'])
+          stage = 'dispatch'
+
+          def require(ok):
+              if not ok:
+                  raise ValueError()
+
+          def get(route, download=False):
+              api = http.client.HTTPSConnection('api.github.com', timeout=30)
+              try:
+                  api.request('GET', '/repos/' + repo + route, headers={
+                      'Authorization': 'Bearer ' + token, 'User-Agent': 'ct-host-checks',
+                      'Accept': 'application/vnd.github+json'})
+                  response = api.getresponse()
+                  if not download:
+                      require(response.status == 200)
+                      return json.loads(response.read(2_000_000))
+                  locations = response.headers.get_all('Location')
+                  require(response.status == 302 and len(locations) == 1)
+                  url = urlsplit(locations[0])
+                  require(url.scheme == 'https' and not url.fragment and url.query and
+                          re.fullmatch(r'productionresults[a-z0-9]+\.blob\.core\.windows\.net', url.netloc))
+              finally:
+                  api.close()
+              # No forwarded headers, further redirects or response logging.
+              blob = http.client.HTTPSConnection(url.netloc, timeout=60)
+              try:
+                  blob.request('GET', url.path + '?' + url.query)
+                  response = blob.getresponse()
+                  require(response.status == 200)
+                  return response.read(2_276_005)
+              finally:
+                  blob.close()
+
+          def check_run(data, number, ref, sha):
+              require(data['id'] == number and data['run_attempt'] == 1 and data['workflow_id'] == workflow
+                      and data['path'] == path and data['event'] == 'workflow_dispatch'
+                      and data['head_branch'] == ref and data['head_sha'] == sha)
+              for key in ('repository', 'head_repository'):
+                  require(data[key]['id'] == rid and data[key]['full_name'] == repo)
+              for key in ('actor', 'triggering_actor'):
+                  require(data[key]['id'] == owner and data[key]['login'] == 'intellism')
+
+          def check_ref(ref, sha):
+              data = get('/branches/' + ref)
+              require(data['name'] == ref and data['commit']['sha'] == sha)
+              return data
+
+          try:
+              current, sha = int(env['GITHUB_RUN_ID']), env['GITHUB_SHA']
+              require(token and root.is_absolute() and env['RUNNER_ARCH'] == 'X64' and env['RUNNER_ENVIRONMENT'] == 'github-hosted')
+              require(env['GITHUB_REF'] == 'refs/heads/' + branch and env['GITHUB_WORKFLOW_SHA'] == sha
+                      and re.fullmatch('[a-f0-9]{40}', sha) and env['GITHUB_RUN_ATTEMPT'] == '1')
+              event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_bytes())
+              require(event.get('inputs') in (None, {}) and event['sender']['id'] == owner)
+              project = get('')
+              require(project['id'] == rid and project['full_name'] == repo and project['owner']['id'] == owner
+                      and project['default_branch'] == 'master' and project['fork'] is False)
+              definition = get('/actions/workflows/463591021')
+              require(definition['id'] == workflow and definition['path'] == path and definition['state'] == 'active')
+              check_run(get('/actions/runs/' + str(current)), current, branch, sha)
+              dispatches = get('/actions/workflows/463591021/runs?event=workflow_dispatch&branch=' + branch)
+              require(dispatches['total_count'] == 1 and [r['id'] for r in dispatches['workflow_runs']] == [current])
+              check_ref(branch, sha)
+              change = get('/commits/' + sha)
+              require(change['sha'] == sha and [p['sha'] for p in change['parents']] == [base]
+                      and [(f['filename'], f['status']) for f in change['files']] == [(path, 'modified')])
+
+              stage = 'source revisions'
+              require(check_ref('master', base)['protected'] is True)
+              check_ref('codex/fix-vsix-icon-size', revision)
+              commit = get('/git/commits/' + revision)
+              require(commit['sha'] == revision and commit['tree']['sha'] == tree
+                      and [p['sha'] for p in commit['parents']] == [base])
+
+              stage = 'source run'
+              route = '/actions/runs/' + str(run)
+              source = get(route)
+              check_run(source, run, 'master', base)
+              require(source['head_commit']['id'] == base and
+                      source['head_commit']['tree_id'] == 'd0e23fad5468fc5a677e4f9a37a895396973865a')
+              # The pinned workflow renders its inputs in the title. Confirm the exact all matrix too.
+              require(source['status'] == 'completed' and source['conclusion'] == 'success'
+                      and source['display_title'] == 'VSIX all · ' + revision)
+              jobs = get(route + '/attempts/1/jobs')
+              expected = ['Comment Translate / build', 'Comment Translate / verify', 'rehearse', 'release',
+                          'VS Code / 316 / ubuntu-latest', 'VS Code / 316 / windows-latest',
+                          'VS Code / 319 / ubuntu-latest', 'VS Code / 328 / ubuntu-latest']
+              require(jobs['total_count'] == len(expected) and sorted(j['name'] for j in jobs['jobs']) == sorted(expected))
+              for job in jobs['jobs']:
+                  result = 'skipped' if job['name'] in ('release', 'rehearse') else 'success'
+                  require(job['run_id'] == run and job['run_attempt'] == 1 and job['head_sha'] == base
+                          and job['status'] == 'completed' and job['conclusion'] == result)
+                  if job['name'] == 'Comment Translate / build':
+                      require(job['id'] == 158576764886 and all(s['conclusion'] == 'success' for s in job['steps']))
+                      require({'Record the tested revision', 'Verify the packaged files', 'Identify the verified VSIX'}
+                              <= {s['name'] for s in job['steps']})
+
+              stage = 'artifact identity'
+              items = get(route + '/artifacts')
+              require(items['total_count'] == len(items['artifacts']))
+              item, = [a for a in items['artifacts'] if a['name'] == 'checked-vsix' or a['id'] == artifact]
+              require(item['name'] == 'checked-vsix' and item['id'] == artifact and item['size_in_bytes'] == 2276004
+                      and item['digest'] == 'sha256:' + archive and item['expired'] is False
+                      and datetime.fromisoformat(item['expires_at'].replace('Z', '+00:00')) > datetime.now(timezone.utc))
+              require(item['workflow_run'] == dict(id=run, repository_id=rid, head_repository_id=rid,
+                                                    head_sha=base, head_branch='master'))
+              stage = 'artifact download'
+              raw = get('/actions/artifacts/' + str(artifact) + '/zip', download=True)
+              require(len(raw) == 2276004 and hashlib.sha256(raw).hexdigest() == archive)
+              with (root / 'checked.zip').open('xb') as stream:
+                  stream.write(raw)
+              (root / 'evidence').mkdir()
+              binding = dict(purpose='supplemental', repository=repo, repositoryId=rid, actorId=owner,
+                             workflowId=workflow, workflowPath=path, workflowSha=sha, ref=branch, run=current, attempt=1,
+                             sourceRun=run, sourceAttempt=1, sourceSuite='all', sourceWorkflowSha=base,
+                             sourceBranch='master', sourceEvent=source['event'], sourceConclusion=source['conclusion'],
+                             driverTree=source['head_commit']['tree_id'],
+                             sourceBuild=158576764886, sourceCheckout=revision, tree=tree, parents=[base],
+                             artifactId=artifact, artifactName='checked-vsix', expiresAt=item['expires_at'],
+                             archiveSha256=archive, vsixSha256=env['CT_SHA256'], entrySha256=env['CT_ENTRY'],
+                             suite=env['CT_SUITE'], os=env['RUNNER_OS'], desktop=env['CT_VSCODE_VERSION'])
+              (root / 'evidence' / 'binding.json').write_text(json.dumps(binding, indent=2), encoding='utf-8')
+              print('Source verified', run, artifact, archive)
+          except Exception:
+              raise SystemExit('Rejected at ' + stage) from None
+
+      - name: Validate the package in memory and keep only the original VSIX
+        id: package_check
+        shell: python -I -B {0}
+        run: |
+          import hashlib, io, json, os, re, runpy, subprocess, zipfile
+          from pathlib import Path
+
+          root = Path(os.environ['RUNNER_TEMP'])
+          def digest(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def require(ok):
+              if not ok:
+                  raise ValueError('Invalid package or driver')
+
+          def inspect(data, sha):
+              require(digest(data) == sha)
+              z = zipfile.ZipFile(io.BytesIO(data))
+              names = checks['inventory'](z)
+              for entry in z.infolist():
+                  parts = entry.filename.split('/')
+                  require(entry.compress_type == zipfile.ZIP_DEFLATED and not entry.flag_bits & 1)
+                  require(all(re.fullmatch(r'[-a-zA-Z0-9_.+()\[\] ]+', p) and not p.endswith((' ', '.'))
+                              and not re.fullmatch(r'(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?', p) for p in parts))
+              require(z.testzip() is None)
+              return z, names
+
+          git_env = {key: os.environ[key] for key in ('PATH', 'SystemRoot', 'WINDIR', 'PATHEXT') if key in os.environ}
+          driver = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True, env=git_env).strip()
+          require(driver == os.environ['CT_BASE_SHA'])
+          # Only the trusted inventory and XML checks. No archive-controlled paths on disk.
+          checks = runpy.run_path('scripts/promotion/archive.py')
+          name = 'comment-translate.vsix'
+          outer, names = inspect((root / 'checked.zip').read_bytes(), os.environ['CT_ARCHIVE'])
+          require(names == {name})
+          data = outer.read(name)
+          package, names = inspect(data, os.environ['CT_SHA256'])
+          require(len(names) == 295)
+          checks['stable_manifest'](package.read('extension.vsixmanifest'), '3.1.1')
+          pkg = json.loads(package.read('extension/package.json'))
+          require((pkg['publisher'], pkg['name'], pkg['version'], pkg['main']) ==
+                  ('intellsmi', 'comment-translate', '3.1.1', './dist/extension'))
+          require(not pkg.get('extensionDependencies') and not pkg.get('extensionPack'))
+          require(digest(package.read('extension/dist/extension.js')) == os.environ['CT_ENTRY'])
+          (root / 'input').mkdir()
+          with (root / 'input' / name).open('xb') as stream:
+              stream.write(data)
+          print('Verified driver and package', driver, digest(data), os.environ['CT_ENTRY'])
+
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        id: node
         with:
           node-version: '24.13.0'
+          architecture: x64
           package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: checked-vsix
-          path: ${{ runner.temp }}/input
-      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix test/host
-      - name: Ensure screenshot support on the virtual display
-        if: runner.os == 'Linux' && (matrix.suite == '316' || matrix.suite == '319')
-        run: |
-          # The preview includes full-width punctuation. Missing glyphs hide rendering errors.
-          packages=()
-          if ! command -v import; then packages+=(imagemagick); fi
-          if ! dpkg-query -W -f='${Status}' fonts-noto-cjk 2>/dev/null | grep -q 'install ok installed'; then
-            packages+=(fonts-noto-cjk)
-          fi
-          if (( ${#packages[@]} )); then
-            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
-            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install --no-install-recommends -y "${packages[@]}"
-          fi
-          test -n "$(fc-list :charset=ff1a family)"
-      - name: Exercise the installed package
+
+      - name: Install only the locked host dependencies
+        id: deps
         env:
-          CT_REVISION: ${{ needs.build.outputs.revision }}
-          CT_TREE_SHA: ${{ needs.build.outputs.tree }}
-          CT_PARENTS: ${{ needs.build.outputs.parents }}
-          CT_SHA256: ${{ needs.build.outputs.digest }}
-          CT_SUITE: ${{ matrix.suite }}
-        run: node scripts/run-host.js
-      - name: Retain host evidence
+          npm_config_cache: ${{ runner.temp }}/host-npm
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix test/host
+
+      - name: Exercise the installed package and validate the fresh report
+        id: host
+        shell: node {0}
+        run: |
+          'use strict';
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const {createHash} = require('node:crypto');
+          const {execFileSync, spawnSync} = require('node:child_process');
+          const {checkReport} = require(path.resolve('scripts/run-host.js'));
+          const digest = data => createHash('sha256').update(data).digest('hex');
+          const {RUNNER_TEMP: root, CT_SUITE: suite, CT_REVISION: revision, CT_BASE_SHA: base,
+            CT_TREE_SHA: tree, CT_SHA256: sha256, CT_ENTRY: entrySha256, CT_VSCODE_VERSION: desktop} = process.env;
+          const linux = process.platform === 'linux';
+          const vsix = path.join(root, 'input', 'comment-translate.vsix');
+          const evidence = path.join(root, 'evidence');
+          const out = path.join(root, 'host-output');
+          const status = {suite, platform: process.platform, workflowSha: process.env.GITHUB_SHA,
+            run: process.env.GITHUB_RUN_ID, exitCode: null, accepted: false};
+          const save = (name, data) => fs.writeFileSync(path.join(evidence, name), data, {flag: 'wx'});
+
+          try {
+            assert.equal(process.platform, {Linux: 'linux', Windows: 'win32'}[process.env.RUNNER_OS]);
+            assert.ok(['smoke', 'editor'].includes(suite) && path.isAbsolute(vsix));
+            assert.equal(process.version, 'v24.13.0');
+            assert.equal(process.arch, 'x64');
+            assert.equal(digest(fs.readFileSync(vsix)), sha256);
+            fs.mkdirSync(out);
+            const env = {};
+            for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT', 'SystemDrive',
+                               'ProgramFiles', 'ProgramFiles(x86)', 'LANG', 'LC_ALL']) {
+              if (process.env[key]) env[key] = process.env[key];
+            }
+            const driver = execFileSync('git', ['rev-parse', 'HEAD'], {env, encoding: 'utf8'}).trim();
+            assert.equal(driver, base);
+            status.driverCheckout = driver;
+            const home = fs.mkdtempSync(path.join(root, 'profile-'));
+            // run.js reads its driver revision from GITHUB_SHA. Only the child receives the
+            // actual driver HEAD. CT_CHECKOUT_SHA describes the original build job's checkout.
+            Object.assign(env, {HOME: home, USERPROFILE: home, TMP: home, TEMP: home, TMPDIR: home,
+              GITHUB_SHA: driver, CT_BASE_SHA: base, CT_HEAD_SHA: revision, CT_CHECKOUT_SHA: revision,
+              CT_REVISION: revision, CT_TREE_SHA: tree, CT_SHA256: sha256, CT_VSCODE_VERSION: desktop,
+              CT_CAPTURE_DESKTOP: '0'});
+            const cmd = [process.execPath, 'test/host/run.js', '--vsix', vsix, '--suite', suite, '--out', out];
+            if (linux) cmd.unshift('xvfb-run', '-a', '-s', '-screen 0 1600x1000x24');
+            const result = spawnSync(cmd[0], cmd.slice(1), {env, stdio: 'ignore', timeout: 600000});
+            status.exitCode = result.status;
+            status.signal = result.signal;
+            const file = path.join(out, 'report.json');
+            const stat = fs.lstatSync(file);
+            assert.ok(stat.isFile() && stat.size < 1048576);
+            const raw = fs.readFileSync(file);
+            const report = JSON.parse(raw);
+            status.reportSha256 = digest(raw);
+            if (['PASS', 'HOST_ERROR'].includes(report.code)) status.driverCode = report.code;
+            if (Number.isInteger(report.exitCode)) status.driverExitCode = report.exitCode;
+            assert.match(report.runId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+            status.runId = report.runId;
+            assert.ok(!result.error && !result.signal && !report.error && !report.cleanupError);
+            checkReport(report, suite, result.status, {revision, tree, sha256});
+            const expected = {revision, base, head: revision, driverRevision: driver, desktop, entrySha256,
+              version: '3.1.1', driver: '1.0.0', node: process.version, arch: 'x64', platform: process.platform};
+            for (const [key, value] of Object.entries(expected)) assert.equal(report[key], value);
+            const phase = report.phases[0];
+            assert.ok(!phase.error && path.isAbsolute(phase.installed.path));
+            assert.equal(path.basename(phase.installed.path), 'intellsmi.comment-translate-3.1.1');
+            assert.equal(path.basename(path.dirname(phase.installed.path)), 'extensions');
+            assert.equal(path.basename(path.dirname(path.dirname(phase.installed.path))), suite);
+            assert.deepEqual(phase.sources.map(s => s.name), suite === 'smoke' ? ['hover.txt', 'preview.md'] : ['read.txt']);
+            assert.ok(phase.sources.every(s => s.unchanged === true && /^[0-9a-f]{64}$/.test(s.sha256)));
+            assert.equal(digest(fs.readFileSync(vsix)), sha256);
+            save('report.json', raw);
+            status.accepted = true;
+          } catch {
+            // Keep the actual exit and report fingerprint. Never upload raw errors or desktop logs.
+            process.exitCode = 1;
+          } finally {
+            save('outcome.json', JSON.stringify(status, null, 2));
+            console.log(JSON.stringify(status));
+          }
+
+      - name: Record completed stages even on failure
+        if: always()
+        shell: python -I -B {0}
+        env:
+          DRIVER: ${{ steps.driver.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
+          PACKAGE_CHECK: ${{ steps.package_check.outcome }}
+          NODE_SETUP: ${{ steps.node.outcome }}
+          DEPS: ${{ steps.deps.outcome }}
+          HOST: ${{ steps.host.outcome }}
+        run: |
+          import json, os
+          from pathlib import Path
+          evidence = Path(os.environ['RUNNER_TEMP']) / 'evidence'
+          evidence.mkdir(exist_ok=True)
+          keys = ['GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_WORKFLOW_SHA', 'CT_SUITE', 'RUNNER_OS',
+                  'DRIVER', 'SOURCE', 'PACKAGE_CHECK', 'NODE_SETUP', 'DEPS', 'HOST']
+          with (evidence / 'stages.json').open('x', encoding='utf-8') as stream:
+              json.dump({key: os.environ[key] for key in keys}, stream, indent=2)
+
+      - name: Retain only supplemental evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: host-${{ matrix.suite }}-${{ matrix.os }}
-          path: ${{ runner.temp }}/evidence/
+          name: supplemental-${{ github.run_id }}-${{ matrix.suite }}-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/evidence/binding.json
+            ${{ runner.temp }}/evidence/outcome.json
+            ${{ runner.temp }}/evidence/report.json
+            ${{ runner.temp }}/evidence/stages.json
           if-no-files-found: error
           retention-days: 14
-
-  verify:
-    name: Comment Translate / verify
-    needs: [build, host]
-    if: always() && (github.event_name != 'workflow_dispatch' || inputs.suite != 'rehearse')
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Require both the build and all desktop scenarios
-        env:
-          BUILD: ${{ needs.build.result }}
-          HOST: ${{ needs.host.result }}
-        run: |
-          echo "build=$BUILD desktop=$HOST"
-          test "$BUILD" = success && test "$HOST" = success
-
-  release:
-    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'release'
-    needs: [build, verify]
-    uses: ./.github/workflows/release-prepare.yml
-    with:
-      revision: ${{ inputs.revision }}
-      digest: ${{ needs.build.outputs.digest }}
-      tree: ${{ needs.build.outputs.tree }}
-      parents: ${{ needs.build.outputs.parents }}
