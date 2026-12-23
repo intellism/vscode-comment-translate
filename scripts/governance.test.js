@@ -78,6 +78,8 @@ test('the VSIX needs its entry point and WASM and must exclude development files
     assert.throws(() => verify([...entries, 'extension/AGENTS.md']), /Unexpected VSIX file/);
 });
 
+const outsideRehearsal = "github.event_name != 'workflow_dispatch' || inputs.suite != 'rehearse'";
+
 function verifyWorkflow(workflows) {
     const workflow = workflows['.github/workflows/pr.yml'];
     const jobs = Object.values(workflows).flatMap(item => Object.entries(item.jobs));
@@ -86,7 +88,7 @@ function verifyWorkflow(workflows) {
     const { build: job, verify } = workflow.jobs;
     assert.equal(verify.name, name);
     assert.deepEqual(verify.needs, ['build', 'host']);
-    assert.equal(verify.if, 'always()');
+    assert.equal(verify.if, 'always() && (' + outsideRehearsal + ')');
     assert.equal(verify['continue-on-error'], undefined, 'required job must block');
     assert.deepEqual(verify.permissions || workflow.permissions, workflow.permissions, 'verify permissions');
     assert.equal(verify.steps.length, 1);
@@ -96,7 +98,7 @@ function verifyWorkflow(workflows) {
     assert.deepEqual(final.env, { BUILD: '${{ needs.build.result }}', HOST: '${{ needs.host.result }}' });
     assert.ok(final.run.trim().endsWith('test "$BUILD" = success && test "$HOST" = success'));
     assert.equal(job.name, 'Comment Translate / build');
-    assert.equal(job.if, undefined);
+    assert.equal(job.if, outsideRehearsal);
     assert.equal(job['continue-on-error'], undefined, 'required job must block');
     assert.deepEqual(workflow.permissions, { contents: 'read' });
     if ('permissions' in job) {
@@ -185,7 +187,7 @@ function checkHostJob(workflow) {
     assert.equal(host.steps[0].with.ref, '${{ github.sha }}');
     assert.equal(host.steps.at(-1).if, 'always()');
     assert.equal(host.steps.at(-1).with['if-no-files-found'], 'error');
-    assert.equal(host.if, undefined);
+    assert.equal(host.if, outsideRehearsal);
     assert.equal(host['continue-on-error'], undefined);
     assert.deepEqual(host.permissions || workflow.permissions, { contents: 'read' });
     for (const step of host.steps) assert.equal(step['continue-on-error'], undefined);
@@ -267,5 +269,84 @@ test('release evidence requires the full platform matrix', () => {
         assert.throws(() => validateReports(dir, {}), /host-smoke-ubuntu-latest/);
     } finally {
         fs.rmdirSync(dir);
+    }
+});
+
+function verifyPromotion(all) {
+    const checks = all['.github/workflows/pr.yml'];
+    const publish = all['.github/workflows/publish.yml'];
+    const { rehearse } = checks.jobs;
+    assert.deepEqual(Object.keys(checks.jobs), ['rehearse', 'build', 'host', 'verify', 'release']);
+    assert.equal(rehearse.if, "github.event_name == 'workflow_dispatch' && inputs.suite == 'rehearse'");
+    const read = { contents: 'read', actions: 'read' };
+    assert.deepEqual(rehearse.permissions, read);
+    assert.equal(rehearse.needs, undefined);
+    assert.deepEqual(rehearse.steps.slice(3).map(s => s.run), [
+        'node --test scripts/promotion/synthetic.js', 'node scripts/promotion/verify.js rehearse'
+    ]);
+    for (const [name, workflow] of Object.entries(all)) {
+        if (name === '.github/workflows/publish.yml') continue;
+        assert.deepEqual(workflow.permissions, { contents: 'read' });
+        for (const job of Object.values(workflow.jobs)) {
+            assert.equal(job.environment, undefined);
+            if (job !== rehearse && job.permissions) assert.deepEqual(job.permissions, { contents: 'read' });
+        }
+        assert.doesNotMatch(JSON.stringify(workflow), /deliver\.js|publish\.yml|id-token|secrets\.|git push/);
+    }
+    assert.deepEqual(Object.keys(publish.on), ['workflow_dispatch']);
+    assert.deepEqual(Object.keys(publish.on.workflow_dispatch.inputs), ['version', 'run', 'artifact']);
+    assert.deepEqual(publish.permissions, {});
+    assert.deepEqual(publish.concurrency, { group: 'comment-translate-production', 'cancel-in-progress': false });
+    const { preflight, marketplace, release } = publish.jobs;
+    assert.deepEqual(Object.keys(publish.jobs), ['preflight', 'marketplace', 'release']);
+    assert.deepEqual(preflight.permissions, read);
+    assert.equal(preflight.environment, undefined);
+    assert.equal(marketplace.needs, 'preflight');
+    assert.equal(marketplace.environment, 'production');
+    assert.deepEqual(marketplace.permissions, { ...read, 'id-token': 'write' });
+    assert.deepEqual(release.needs, ['preflight', 'marketplace']);
+    assert.deepEqual(release.permissions, { contents: 'write', actions: 'read' });
+    assert.equal(release.environment, undefined);
+    assert.doesNotMatch(JSON.stringify(publish), /secrets\.|pull_request|npm exec|npx |npm run|--skip-duplicate/);
+    for (const job of [rehearse, preflight, marketplace, release]) {
+        assert.equal(job['continue-on-error'], undefined);
+        if (job !== rehearse) assert.equal(job.if, "github.event_name == 'workflow_dispatch' && github.repository == 'intellism/vscode-comment-translate' && github.repository_id == '153733322' && github.repository_owner_id == '442894' && github.actor_id == '442894' && github.actor == 'intellism' && github.triggering_actor == 'intellism' && github.ref == 'refs/heads/master' && github.ref_protected && github.workflow_ref == 'intellism/vscode-comment-translate/.github/workflows/publish.yml@refs/heads/master' && github.workflow_sha == github.sha && github.run_attempt == '1'");
+        for (const step of job.steps) {
+            assert.equal(step.if, undefined);
+            assert.equal(step['continue-on-error'], undefined);
+            if (step.uses) assert.match(step.uses, /^actions\/(checkout|setup-node)@[a-f0-9]{40}$/);
+            if (step.run) assert.doesNotMatch(step.run, /\$\{\{/);
+        }
+        const checkout = job.steps.find(s => s.uses?.startsWith('actions/checkout@'));
+        assert.equal(checkout.with.ref, '${{ github.sha }}');
+        assert.equal(checkout.with['persist-credentials'], false);
+        assert.equal(checkout.with['fetch-depth'], 0);
+        assert.equal(checkout.with['sparse-checkout'], '/scripts/promotion/\n/scripts/release-prepare.js\n/scripts/run-host.js\n');
+        assert.equal(job.steps.find(s => s.uses?.startsWith('actions/setup-node@')).with['node-version'], '24.13.0');
+    }
+    assert.equal(preflight.steps.at(-1).run, 'node scripts/promotion/verify.js preflight');
+    assert.equal(marketplace.steps.at(-1).run, 'node scripts/promotion/deliver.js marketplace');
+    assert.match(marketplace.steps.at(-2).run, /npm ci --prefix scripts\/promotion\/tools --ignore-scripts /);
+    assert.equal(release.steps.at(-1).run, 'node scripts/promotion/deliver.js github');
+    assert.deepEqual(require('./promotion/tools/package.json').dependencies, { '@vscode/vsce': '4.1.1' });
+}
+
+test('only an approved owner dispatch can leave read-only checks', () => {
+    verifyPromotion(workflows);
+    for (const change of [
+        (r, p) => { r.permissions['id-token'] = 'write'; },
+        r => { r.environment = 'production'; },
+        r => { r.steps.at(-1).run = 'node scripts/promotion/deliver.js marketplace'; },
+        (r, p) => { p.on.push = {}; },
+        (r, p) => { p.jobs.preflight.environment = 'production'; },
+        (r, p) => { p.jobs.marketplace.if = 'true'; },
+        (r, p) => { p.jobs.marketplace.permissions.contents = 'write'; },
+        (r, p) => { p.jobs.marketplace.steps[0].with.ref = '${{ inputs.version }}'; },
+        (r, p) => { p.jobs.release.permissions['id-token'] = 'write'; },
+        (r, p) => { p.jobs.release.needs = 'preflight'; }
+    ]) {
+        const copy = structuredClone(workflows);
+        change(copy['.github/workflows/pr.yml'].jobs.rehearse, copy['.github/workflows/publish.yml']);
+        assert.throws(() => verifyPromotion(copy));
     }
 });

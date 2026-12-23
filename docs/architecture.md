@@ -35,3 +35,5 @@ For each comparison, verify the current base and head against the parents of the
 ## Release boundary
 
 The manual release suite uses the existing read-only build and fresh desktop jobs. A [reusable assembly workflow](../.github/workflows/release-prepare.yml) reads artifacts from that run using the driver revision. It compares the full version-only diff, metadata, archive and evidence against [release acceptance](release-acceptance.md). It cannot publish. Maintainer approval is outside this workflow.
+
+The manual `rehearse` suite runs alone with read access. It exercises the shared [verifier](../scripts/promotion/verify.js) and synthetic refusal cases. Only the separate [publish workflow](../.github/workflows/publish.yml) connects verified bytes to a delivery adapter. It reads the trusted merge revision, independently validates the original archive in each job, and reserves OIDC for the protected Marketplace job. GitHub writes depend on the same approval and a fresh Marketplace digest check. See [publishing and recovery](publishing.md).

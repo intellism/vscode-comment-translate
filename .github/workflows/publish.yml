@@ -1,0 +1,136 @@
+name: Publish reviewed VSIX
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Approved version for Marketplace and GitHub
+        required: true
+        type: string
+      run:
+        description: Successful master preparation run ID
+        required: true
+        type: string
+      artifact:
+        description: Original release-candidate artifact ID
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: comment-translate-production
+  cancel-in-progress: false
+
+env:
+  CT_REQUEST: ${{ toJSON(inputs) }}
+
+jobs:
+  preflight:
+    if: &owner >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'intellism/vscode-comment-translate' &&
+      github.repository_id == '153733322' &&
+      github.repository_owner_id == '442894' &&
+      github.actor_id == '442894' &&
+      github.actor == 'intellism' &&
+      github.triggering_actor == 'intellism' &&
+      github.ref == 'refs/heads/master' &&
+      github.ref_protected &&
+      github.workflow_ref == 'intellism/vscode-comment-translate/.github/workflows/publish.yml@refs/heads/master' &&
+      github.workflow_sha == github.sha &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      production: ${{ steps.check.outputs.production }}
+      fingerprint: ${{ steps.check.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/promotion/
+            /scripts/release-prepare.js
+            /scripts/run-host.js
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.13.0'
+          package-manager-cache: false
+      - name: Verify owner request, master, original bytes, store state and existing protection
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/promotion/verify.js preflight
+
+  marketplace:
+    needs: preflight
+    if: *owner
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      PRODUCTION_ID: ${{ needs.preflight.outputs.production }}
+      FINGERPRINT: ${{ needs.preflight.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/promotion/
+            /scripts/release-prepare.js
+            /scripts/run-host.js
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.13.0'
+          package-manager-cache: false
+      - name: Install locked publisher tools without lifecycle scripts
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/tool-home" npm ci --prefix scripts/promotion/tools --ignore-scripts --no-audit --no-fund
+      - name: Recheck after approval and deliver the reviewed VSIX to Marketplace
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/promotion/deliver.js marketplace
+
+  release:
+    needs: [preflight, marketplace]
+    if: *owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      PRODUCTION_ID: ${{ needs.preflight.outputs.production }}
+      FINGERPRINT: ${{ needs.preflight.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/promotion/
+            /scripts/release-prepare.js
+            /scripts/run-host.js
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.13.0'
+          package-manager-cache: false
+      - name: Recheck Marketplace digest and create a new tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/promotion/deliver.js github

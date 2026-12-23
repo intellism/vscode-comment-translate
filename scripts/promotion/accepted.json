@@ -1,0 +1,17 @@
+{
+    "version": "3.1.1",
+    "revision": "ec3836b3fafc0c5718b5ceef0990858582a52673",
+    "tree": "292fe6913255f14c6144826effd9bbffe5e978a4",
+    "base": "295acb0a87f95d03eaf583eb91fb4481436a0ca9",
+    "driver": "c6e1b1e562a73076a4257512585af2e9c92e6cd6",
+    "driverRef": "codex/release-preparation",
+    "previousTag": "v3.1.0",
+    "previousCommit": "008012f76816c1f57c3e05846c77ed01fea72f2c",
+    "run": "51190449985",
+    "artifact": "17603496778",
+    "archive": "534dd9f74433b91b207524b61dbd95a227adefd67139240b05fd594c11ce59e8",
+    "sha256": "0ed0f5b1d70bef3930314f467ab7f976358fca9c80fe3482e574d9cf485623b3",
+    "entrySha256": "72f58820f6acaac9e43c0aa67b71771269cdeafc40cbd548cf88a0170099daf0",
+    "notesSha256": "e49dc263e334e6ab9187b938774e4ddcb4e9dcdd6471866df9d748c453c1d04b",
+    "marketplace": "3.1.0"
+}

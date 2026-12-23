@@ -15,7 +15,7 @@ on:
       suite:
         description: Installed VSIX scenario (release requires a version-only commit)
         type: choice
-        options: [smoke, '316', '319', '328', all, release]
+        options: [smoke, '316', '319', '328', all, release, rehearse]
         default: smoke
 
 permissions:
@@ -26,7 +26,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  rehearse:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'rehearse'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require a reviewed workflow ref and no candidate override
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          test -z "$REVISION"
+          test "$GITHUB_REPOSITORY_ID" = 153733322
+          test "$GITHUB_REF_TYPE" = branch
+          test "$GITHUB_RUN_ATTEMPT" = 1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/promotion/
+            /scripts/release-prepare.js
+            /scripts/run-host.js
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.13.0'
+          package-manager-cache: false
+      - name: Exercise a future single-owner release with synthetic read responses
+        run: node --test scripts/promotion/synthetic.js
+      - name: Verify original artifact and exercise refusal cases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/promotion/verify.js rehearse
+
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'rehearse'
     name: Comment Translate / build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -97,6 +135,7 @@ jobs:
         run: node scripts/check-outcomes.js
 
   host:
+    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'rehearse'
     needs: build
     strategy:
       fail-fast: false
@@ -156,7 +195,7 @@ jobs:
   verify:
     name: Comment Translate / verify
     needs: [build, host]
-    if: always()
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.suite != 'rehearse')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

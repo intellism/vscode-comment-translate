@@ -1,6 +1,6 @@
 # Preparing a release
 
-The owner decides whether to publish. This project currently supports preparation only. Do not merge, tag, create a GitHub Release, upload to a store, access publisher credentials or enable automatic merging as part of this procedure.
+The owner decides whether to publish. Preparation and [read-only rehearsal](publishing.md) end before any release action. Do not merge, tag, create a GitHub Release, upload to a store, access publisher credentials or enable automatic merging as part of this procedure.
 
 ## Decide what belongs in the candidate
 
