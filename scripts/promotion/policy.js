@@ -22,7 +22,12 @@ function checkPins(p) {
     assert.ok(['master', 'codex/release-preparation'].includes(p.driverRef));
 }
 
-function checkSource(pin, { project, definition, run, jobs, artifact }) {
+function checkSource(pin, { project, definition, run, jobs, artifact }, phase) {
+    // The frozen preparation run predates the introduction of the rehearse job.
+    // Neither the response length nor any dispatch field selects the older layout.
+    const historical = phase === 'rehearse';
+    if (historical) assert.deepEqual(pin, require('./accepted.json'), 'historical source');
+    else assert.equal(pin.driverRef, 'master', 'master source required');
     assert.ok(project.id === repository && project.full_name === repo && project.owner.id === owner &&
         project.default_branch === 'master' && project.fork === false && project.visibility === 'public', 'wrong repository');
     assert.ok(definition.id === workflow && definition.path === sourcePath && definition.state === 'active', 'workflow identity');
@@ -41,11 +46,14 @@ function checkSource(pin, { project, definition, run, jobs, artifact }) {
     const required = ['Comment Translate / build', 'Comment Translate / verify',
         'release / Verify release evidence and preserve the original package',
         ...suites.map(([test, os]) => 'VS Code / ' + test + ' / ' + os)];
+    if (!historical) required.push('rehearse');
     assert.equal(jobs.total_count, required.length, 'job count');
+    assert.ok(Array.isArray(jobs.jobs) && jobs.jobs.length === required.length, 'job array length');
     assert.deepEqual(jobs.jobs.map(job => job.name).sort(), required.sort(), 'source jobs');
     for (const job of jobs.jobs) {
-        assert.ok(job.run_id === run.id && job.head_sha === pin.driver && job.run_attempt === 1 &&
-            job.status === 'completed' && job.conclusion === 'success', 'incomplete source job');
+        assert.ok(job.run_id === run.id && job.head_sha === pin.driver && job.run_attempt === 1, 'source job identity');
+        assert.equal(job.status, 'completed', 'source job status');
+        assert.equal(job.conclusion, job.name === 'rehearse' ? 'skipped' : 'success', 'incomplete source job');
     }
     assert.ok(String(artifact.id) === pin.artifact && artifact.name === 'release-candidate', 'artifact ID');
     assert.deepEqual(artifact.workflow_run, { id: run.id, repository_id: repository, head_repository_id: repository,

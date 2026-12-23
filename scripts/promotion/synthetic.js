@@ -7,7 +7,8 @@ const path = require('node:path');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
 const { verify } = require('./verify');
-const { repo, sha, authorize, checkApproval, checkMarket, checkGitHub } = require('./policy');
+const { deliver } = require('./deliver');
+const { repo, sha, authorize, checkSource, checkApproval, checkMarket, checkGitHub } = require('./policy');
 
 const version = '4.2.1', previous = '4.2.0', run = '80001', artifact = '90002';
 const base = 'a'.repeat(40), revision = 'b'.repeat(40), tree = 'c'.repeat(40), master = 'd'.repeat(40);
@@ -36,7 +37,7 @@ function archive(files) {
     ].join('\n')], { input: JSON.stringify(data) });
 }
 
-function fixture() {
+function fixture(manifestWhitespace = '') {
     const entry = 'synthetic data only';
     const pkg = { name: 'comment-translate', publisher: 'intellsmi', version };
     const vsix = archive({
@@ -47,7 +48,7 @@ function fixture() {
     const manifest = { version, revision, base, driver: base, tree, previousTag: 'v4.2.0', run,
         attempt: '1', sha256, notesSha256: sha(section), entrySha256 };
     const files = { 'release-notes.md': section, 'CHANGELOG.md': log + '\n', 'comment-translate-4.2.1.vsix': vsix,
-        'release-manifest.json': JSON.stringify(manifest) };
+        'release-manifest.json': JSON.stringify(manifest) + manifestWhitespace };
     const checks = suites.map(([suite, platform]) => {
         const name = 'host-' + suite + '-' + platform;
         const dir = 'evidence/' + name + '/';
@@ -93,9 +94,10 @@ const jobs = ['Comment Translate / build', 'Comment Translate / verify',
     'release / Verify release evidence and preserve the original package',
     ...suites.map(pair => 'VS Code / ' + pair.join(' / '))].map(name =>
     ({ ...success, name, run_attempt: 1, run_id: 80001, head_sha: base }));
+jobs.push({ name: 'rehearse', status: 'completed', conclusion: 'skipped', run_attempt: 1, run_id: 80001, head_sha: base });
 const responses = {
     '': project, '/actions/workflows/pr.yml': { id: 463591021, path: source.path, state: 'active' },
-    '/actions/runs/80001': source, '/actions/runs/80001/attempts/1/jobs': { total_count: 11, jobs },
+    '/actions/runs/80001': source, '/actions/runs/80001/attempts/1/jobs': { total_count: 12, jobs },
     '/actions/artifacts/90002': { id: 90002, name: 'release-candidate', digest: 'sha256:' + sha(bytes),
         workflow_run: { id: 80001, repository_id: project.id, head_repository_id: project.id, head_branch: 'master', head_sha: base },
         expired: false, expires_at: '2099-01-01T00:00:00Z' },
@@ -131,7 +133,58 @@ const io = {
     readMarket() { return market(previous); }
 };
 
-test('future candidate passes the same preflight, owner approval and confirmed Marketplace gates', t => {
+const sourcePin = { driver: base, driverRef: 'master', run, revision, artifact, archive: sha(bytes) };
+function sourceData() {
+    return { project, definition: io.get('/actions/workflows/pr.yml'), run: source,
+        jobs: io.get('/actions/runs/80001/attempts/1/jobs'), artifact: io.get('/actions/artifacts/90002') };
+}
+
+test('a master release cannot use the historical eleven-job layout', () => {
+    const data = sourceData();
+    data.jobs.jobs.pop();
+    data.jobs.total_count--;
+    assert.throws(() => checkSource(sourcePin, data, 'preflight'), /job count/);
+    assert.throws(() => checkSource(sourcePin, data, 'rehearse'), /historical source/);
+});
+
+test('release job order is immaterial, including the skipped rehearsal', () => {
+    const data = sourceData();
+    data.jobs.jobs.reverse();
+    checkSource(sourcePin, data, 'preflight');
+});
+
+for (const [label, change, refusal] of [
+    ['wrong total', list => list.total_count--, /job count/],
+    ['short array', list => list.jobs.shift(), /job array length/],
+    ['long array', list => list.jobs.push(list.jobs[0]), /job array length/],
+    ['missing assembly', list => { list.jobs.splice(2, 1); list.total_count--; }, /job count/],
+    ['extra skipped job', list => {
+        list.jobs.push({ ...list.jobs.at(-1), name: 'other' });
+        list.total_count++;
+    }, /job count/],
+    ['duplicate required job', list => { list.jobs[1] = list.jobs[0]; }, /source jobs/],
+    ['duplicate rehearse', list => { list.jobs[0] = list.jobs.at(-1); }, /source jobs/],
+    ['wrong assembly name', list => { list.jobs[2].name = 'release'; }, /source jobs/],
+    ['wrong skipped name', list => { list.jobs.at(-1).name = 'Rehearse'; }, /source jobs/],
+    ['non-rehearse skipped', list => { list.jobs[3].conclusion = 'skipped'; }, /incomplete source job/],
+    ['failed assembly', list => { list.jobs[2].conclusion = 'failure'; }, /incomplete source job/],
+    ['rehearse executed', list => { list.jobs.at(-1).conclusion = 'success'; }, /incomplete source job/],
+    ['rehearse cancelled', list => { list.jobs.at(-1).conclusion = 'cancelled'; }, /incomplete source job/],
+    ['rehearse incomplete', list => { list.jobs.at(-1).status = 'in_progress'; }, /source job status/],
+    ['required job queued', list => { list.jobs[1].status = 'queued'; }, /source job status/],
+    ['foreign run', list => list.jobs[0].run_id++, /source job identity/],
+    ['foreign skipped run', list => list.jobs.at(-1).run_id++, /source job identity/],
+    ['wrong skipped attempt', list => list.jobs.at(-1).run_attempt++, /source job identity/],
+    ['wrong skipped driver', list => { list.jobs.at(-1).head_sha = revision; }, /source job identity/]
+]) {
+    test('release source refuses ' + label, () => {
+        const data = sourceData();
+        change(data.jobs);
+        assert.throws(() => checkSource(sourcePin, data, 'preflight'), refusal);
+    });
+}
+
+function preflight(t) {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'promotion-fixture-'));
     t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
     const request = { ...ctx, RUNNER_TEMP: temp };
@@ -141,6 +194,11 @@ test('future candidate passes the same preflight, owner approval and confirmed M
     assert.equal(result.pin.notesSha256, sha(section));
     request.PRODUCTION_ID = String(result.production);
     request.FINGERPRINT = result.fingerprint;
+    return request;
+}
+
+test('future candidate passes the same preflight, owner approval and confirmed Marketplace gates', t => {
+    const request = preflight(t);
     verify('before-market', request, io);
     verify('after-market', request, { ...io, readMarket: () => market(version) });
 });
@@ -178,30 +236,167 @@ test('invalid dispatch, non-merge, duplicate, unknown and partial states block h
     assert.throws(() => checkGitHub(pin, [tag], [latest, { ...latest, tag_name: 'v4.2.1' }], latest), /existing or pending/);
 });
 
-const { confirmUpload } = require('./visibility');
-for (const [label, sequence, failure, reads, elapsed] of [
-    ['old then verified', [market(previous), market(version)], null, 2, 15000],
-    ['wrong digest', [{ ...market(version), ExtensionProperties: {} }], /digest/, 1, 0],
-    ['old until timeout', [market(previous)], /timeout/, 20, 300000],
-    ['unknown', [{}], /MoreInfo|undefined/, 1, 0],
+const oldListing = market(previous);
+const published = market(version);
+const wrongDigest = market(version);
+wrongDigest.ExtensionProperties['Microsoft.VisualStudio.Services.VsixSha256'] = sha('other VSIX');
+const repacked = fixture('\n').bytes;
+const endpoint = '/repos/' + repo;
+
+// Replace only external operations. Both jobs run the real verification, command
+// construction, response checks and exit handling. Importing deliver never starts its CLI.
+function simulation(t, { listings = [], firstReadMs = 0, drift, final = published } = {}) {
+    const request = preflight(t);
+    const events = [], errors = [], timeouts = [];
+    const zip = drift === 'archive' ? repacked : bytes;
+    let time = 0;
+    function exec(command, args, options) {
+        if (command === process.execPath) {
+            events.push('upload');
+            const file = path.join(request.RUNNER_TEMP, 'reviewed-before-market', 'comment-translate-4.2.1.vsix');
+            assert.deepEqual(args, [path.join(__dirname, 'tools/node_modules/.bin/vsce'),
+                'publish', '--oidc', '--packagePath', file]);
+            assert.equal(sha(fs.readFileSync(file)), sha256);
+            assert.deepEqual(options.env, { HOME: options.cwd, CI: 'true', GITHUB_ACTIONS: 'true' });
+            return;
+        }
+        assert.equal(command, 'gh');
+        const [api, url, ...flags] = args;
+        assert.equal(api, 'api');
+        if (!flags.length) {
+            events.push('gh-get');
+            if (url === endpoint + '/releases/tags/v4.2.1') return '{"id":31}';
+            assert.ok([endpoint + '/git/ref/tags/v4.2.1', endpoint + '/git/ref/heads/master'].includes(url));
+            return JSON.stringify({ object: { sha: master } });
+        }
+        assert.deepEqual(flags.slice(0, 2), ['--method', 'POST']);
+        assert.deepEqual(flags.slice(-2), ['--input', '-']);
+        if (url === endpoint + '/git/refs') {
+            events.push('tag');
+            assert.deepEqual(JSON.parse(options.input), { ref: 'refs/tags/v4.2.1', sha: master });
+            return JSON.stringify({ object: { sha: master } });
+        }
+        if (url === endpoint + '/releases') {
+            events.push('release');
+            const payload = JSON.parse(options.input);
+            assert.deepEqual(payload, { tag_name: 'v4.2.1', target_commitish: master, name: 'v4.2.1', body: section });
+            return JSON.stringify({ ...payload, id: 31, draft: false });
+        }
+        const name = url.split('?name=')[1];
+        events.push(name);
+        assert.equal(url, 'https://uploads.github.com' + endpoint + '/releases/31/assets?name=' + name);
+        const digest = sha(options.input);
+        assert.equal(digest, name === 'release-notes.md' ? sha(section) : sha256);
+        return JSON.stringify({ state: 'uploaded', name, digest: 'sha256:' + digest });
+    }
+
+    const adapters = {
+        ...io, exec,
+        identity() { events.push('identity'); return {}; },
+        error(...args) { errors.push(args.join(' ')); },
+        get(key) {
+            const value = io.get(key);
+            if (key === '/environments/production' && drift === 'environment') value.id++;
+            if (key === '/git/ref/heads/codex/release-4.2.1' && drift === 'candidate') value.object.sha = master;
+            if (key === '/actions/artifacts/90002') value.digest = 'sha256:' + sha(zip);
+            if (key.endsWith('/approvals')) events.push('approval');
+            return value;
+        },
+        api(key) {
+            assert.equal(key, '/actions/artifacts/90002/zip');
+            events.push('archive');
+            return zip;
+        },
+        now: () => time,
+        wait(ms) { assert.ok(ms > 0 && ms <= 15000); time += ms; }
+    };
+    return {
+        events, errors, timeouts, elapsed: () => time,
+        run: job => deliver(job, request, {
+            ...adapters,
+            readMarket(timeout) {
+                if (timeout === undefined) {
+                    events.push('baseline-get');
+                    return job === 'github' ? final : oldListing;
+                }
+                events.push('visibility-get');
+                const result = listings[Math.min(timeouts.length, listings.length - 1)];
+                timeouts.push(timeout);
+                if (timeouts.length === 1) time += firstReadMs;
+                if (result instanceof Error) throw result;
+                return result;
+            }
+        })
+    };
+}
+
+function checkExit(label, simulation, code, failure, expected) {
+    const { events, errors } = simulation;
+    const counts = Object.fromEntries(['archive', 'baseline-get', 'approval', 'identity', 'upload', 'visibility-get',
+        'gh-get', 'tag', 'release',
+        'comment-translate-4.2.1.vsix', 'release-notes.md'].map(key => [key, events.filter(e => e === key).length]));
+    console.log('SIMULATED', label, 'exit', code, 'ms', simulation.elapsed(), 'last read limit ms',
+        simulation.timeouts.at(-1) ?? 0, JSON.stringify(counts), errors[0] || 'OK');
+    assert.equal(code, failure ? 1 : 0);
+    if (failure) {
+        assert.match(errors[0], failure);
+        assert.match(errors[1], /^STOP\./);
+    } else assert.deepEqual(errors, []);
+    assert.deepEqual(events, expected);
+}
+
+const beforeUpload = ['archive', 'baseline-get', 'approval', 'identity', 'upload'];
+const githubSuccess = ['archive', 'baseline-get', 'approval', 'tag', 'gh-get', 'gh-get', 'release',
+    'comment-translate-4.2.1.vsix', 'release-notes.md', 'gh-get', 'gh-get'];
+for (const [label, listings, failure, reads, elapsed, firstReadMs = 0] of [
+    ['old then verified', [oldListing, published], null, 2, 15000],
+    ['wrong 64-digit digest', [wrongDigest], /Marketplace VSIX digest/, 1, 0],
+    ['missing digest', [{ ...published, ExtensionProperties: {} }], /Marketplace VSIX digest/, 1, 0],
+    ['old until timeout', [oldListing], /visibility timeout/, 20, 300000],
+    ['six seconds remaining', [...Array(19).fill(oldListing), published], null, 20, 294000, 9000],
+    ['unknown', [{}], /unknown state/, 1, 0],
     ['unexpected version', [market('4.2.2')], /Marketplace version/, 1, 0],
-    ['wrong extension', [{ ...market(previous), MoreInfo: { VersionValue: previous } }], /Marketplace ID/, 1, 0],
-    ['late response', ['late'], /timeout/, 1, 300000],
-    ['read failed', ['error'], /read failure/, 1, 0]
+    ['wrong extension', [{ ...oldListing, MoreInfo: { VersionValue: previous } }], /Marketplace ID/, 1, 0],
+    ['late response', [published], /visibility timeout/, 1, 300000, 300000],
+    ['read failed', [Object.assign(new Error(), { code: 'ETIMEDOUT' })], /ETIMEDOUT/, 1, 0]
 ]) {
-    test('one upload and bounded read-only visibility checks: ' + label, async () => {
-        let uploads = 0, queries = 0, time = 0, handoffs = 0;
-        const read = timeout => {
-            assert.ok(timeout > 0 && timeout <= 10000);
-            const item = sequence[Math.min(queries++, sequence.length - 1)];
-            if (item === 'error') throw new Error('read failure');
-            if (item === 'late') { time += 300000; return market(version); }
-            return item;
-        };
-        const result = confirmUpload({ version, marketplace: previous, sha256 }, () => uploads++, read,
-            () => time, ms => { assert.ok(ms <= 15000); time += ms; }).then(() => handoffs++);
-        if (failure) await assert.rejects(result, failure);
-        else await result;
-        assert.deepEqual([uploads, queries, time, handoffs], [1, reads, elapsed, failure ? 0 : 1]);
+    test('delivery entry with simulated I/O: ' + label, async t => {
+        const sim = simulation(t, { listings, firstReadMs });
+        const code = await sim.run('marketplace');
+        const events = [...beforeUpload, ...Array(reads).fill('visibility-get')];
+        checkExit(label, sim, code, failure, events);
+        assert.equal(sim.elapsed(), elapsed);
+        const limits = Array(reads).fill(10000);
+        if (firstReadMs === 9000) limits[19] = 6000;
+        assert.deepEqual(sim.timeouts, limits);
+        if (code === 0) {
+            const githubCode = await sim.run('github');
+            checkExit(label + ' + GitHub', sim, githubCode, null, [...events, ...githubSuccess]);
+        }
+    });
+}
+
+// A new, internally consistent archive (including the API digest) still differs from preflight.
+// Exercise both independent job entrances even when Marketplace is already visible.
+for (const job of ['marketplace', 'github']) {
+    for (const [drift, failure, events] of [
+        ['environment', /production replaced/, ['archive', 'baseline-get']],
+        ['candidate', /candidate moved/, ['archive', 'baseline-get']],
+        ['archive', /preflight drift/, ['archive']]
+    ]) {
+        test(job + ' refuses post-approval ' + drift + ' drift before any writes', async t => {
+            const sim = simulation(t, { drift });
+            checkExit(job + ' ' + drift, sim, await sim.run(job), failure, events);
+        });
+    }
+}
+
+for (const [name, final, reason] of [
+    ['wrong digest', wrongDigest, /Marketplace VSIX digest/],
+    ['old listing', oldListing, /Marketplace version/]
+]) {
+    test('GitHub independently refuses ' + name + ' before creating the tag', async t => {
+        const sim = simulation(t, { final });
+        checkExit('GitHub ' + name, sim, await sim.run('github'), reason, ['archive', 'baseline-get']);
     });
 }

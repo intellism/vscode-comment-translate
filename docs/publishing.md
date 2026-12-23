@@ -8,6 +8,8 @@ On a reviewed branch of this repository run `gh workflow run pr.yml --ref <revie
 
 [The fixture](../scripts/promotion/accepted.json) pins the 3.1.1 preparation on the original baseline, [attempt 1](https://github.com/intellism/vscode-comment-translate/actions/runs/51190449985/attempts/1) and the exact GitHub archive. Inspect the actual checkout and workflow SHAs, all eight reports, refusal labels and final unchanged hashes. A successful rehearsal can still list publication blockers. Expiry, deleted refs, changed baseline or changed public state invalidate this historical rehearsal. It never supplies production inputs.
 
+Only this frozen run may have eleven jobs. Future preparation runs must contain exactly twelve jobs on the same run, attempt and driver. The build, eight desktop jobs, verification and assembly must each complete successfully once. GitHub also records one completed, skipped `rehearse` job. The verifier checks the complete list, including skipped entries, at every handoff.
+
 ## One-time setup by the owner
 
 1. Protect `master`, require the normal verification check, restrict writers and prevent force pushes and deletion. Review changes to workflows, release scripts and the isolated tool lock as privileged code. Allow only trusted owner-controlled release dispatches. Keep the candidate branch and the previous lightweight version tag intact. Ensure tag policies permit the GitHub job to create a new version tag without granting it any bypass.

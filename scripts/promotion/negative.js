@@ -28,8 +28,14 @@ function negative({ pin, data, root, log }, { unpack, verifyFiles, vsix }) {
     ]) {
         const copy = structuredClone(data);
         change(copy);
-        reject(label, () => checkSource(pin, copy), new RegExp(label));
+        reject(label, () => checkSource(pin, copy, 'rehearse'), new RegExp(label));
     }
+    const mixed = structuredClone(data);
+    mixed.jobs.jobs.push({ ...mixed.jobs.jobs[0], name: 'rehearse', conclusion: 'skipped' });
+    mixed.jobs.total_count++;
+    reject('historical run with extra rehearse', () => checkSource(pin, mixed, 'rehearse'), /job count/);
+    reject('historical source used for publication', () => checkSource(pin, data, 'preflight'), /master source/);
+    reject('changed rehearsal pin', () => checkSource({ ...pin, archive: pin.sha256 }, data, 'rehearse'), /historical source/);
     reject('candidate parent', () => checkCommit(pin, pin.tree, [pin.revision]), /candidate parent/);
     reject('candidate tree', () => checkCommit(pin, pin.base, [pin.base]), /candidate tree/);
     reject('archive digest', () => unpack(pin, Buffer.from('broken'), root, log), /archive digest/);

@@ -102,7 +102,7 @@ function verifyFiles(pin, root, log) {
     assert.deepEqual(json('acceptance-report.json'), { manifest, checks, publication: 'not requested' }, 'acceptance');
 }
 
-function readSource(pin, get) {
+function readSource(pin, get, phase) {
     const runPath = '/actions/runs/' + pin.run;
     const data = { project: get(''), definition: get('/actions/workflows/pr.yml'), run: get(runPath),
         jobs: get(runPath + '/attempts/1/jobs'), artifact: get('/actions/artifacts/' + pin.artifact) };
@@ -110,9 +110,9 @@ function readSource(pin, get) {
         assert.match(data.artifact.digest, /^sha256:[a-f0-9]{64}$/, 'missing archive digest');
         pin.archive = data.artifact.digest.slice(7);
     }
-    checkSource(pin, data);
+    checkSource(pin, data, phase);
     console.log('Verified', repo, 'pr.yml', data.definition.id, 'driver', pin.driver, 'run', pin.run,
-        'attempt 1, artifact', pin.artifact, pin.archive);
+        'attempt 1, artifact', pin.artifact, pin.archive, 'jobs', data.jobs.total_count);
     return data;
 }
 
@@ -156,7 +156,8 @@ function checkRemote(pin, ctx, phase, { get, git }) {
     return env.id;
 }
 
-function verify(phase, ctx = process.env, io = { git, get, api, readMarket }) {
+const reads = Object.freeze({ git, get, api, readMarket });
+function verify(phase, ctx = process.env, io = reads) {
     assert.ok(['rehearse', 'preflight', 'before-market', 'after-market'].includes(phase));
     const { git, get, api, readMarket } = io;
     const source = phase === 'rehearse' ? { ...require('./accepted.json') } : releasePins(ctx, git);
@@ -164,7 +165,7 @@ function verify(phase, ctx = process.env, io = { git, get, api, readMarket }) {
     assert.match(source.version, /^\d{1,8}\.\d{1,8}\.\d{1,8}$/);
     assert.equal(git('rev-parse', 'HEAD'), ctx.GITHUB_SHA, 'checkout drift');
     console.log('checkout', ctx.GITHUB_SHA, 'workflow', ctx.GITHUB_WORKFLOW_SHA, 'phase', phase);
-    const data = readSource(source, get);
+    const data = readSource(source, get, phase);
     const log = checkCandidate(source, git);
     const root = path.join(ctx.RUNNER_TEMP, 'reviewed-' + phase);
     const pin = unpack(source, api('/actions/artifacts/' + source.artifact + '/zip'), root, log);
@@ -194,4 +195,4 @@ if (require.main === module) {
         process.exitCode = 1;
     }
 }
-module.exports = { verify, verifyFiles, unpack, checkCandidate, vsix, readMarket };
+module.exports = { verify, verifyFiles, unpack, checkCandidate, vsix, reads };

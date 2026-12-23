@@ -1,36 +1,31 @@
 'use strict';
-// Only publish.yml imports this entry point. No dispatch-provided commands, options or URLs.
-const { execFileSync } = require('node:child_process');
+// The CLI binds its own adapters. The offline suite calls the same entry with synthetic I/O.
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { confirmUpload } = require('./visibility');
-const { verify, vsix, readMarket } = require('./verify');
+const { verify, vsix, reads } = require('./verify');
 const { repo, sha } = require('./policy');
 
-function marketplace() {
-    const { root, pin } = verify('before-market');
-    const home = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'empty-'));
+function marketplace(ctx, io) {
+    const { root, pin } = verify('before-market', ctx, io);
+    const home = fs.mkdtempSync(path.join(ctx.RUNNER_TEMP, 'empty-'));
     const cli = path.join(__dirname, 'tools/node_modules/.bin/vsce');
     const file = path.join(root, vsix(pin));
     assert.equal(sha(fs.readFileSync(file)), pin.sha256);
     console.log('Starting Marketplace', pin.version, pin.sha256);
     // No inherited PAT, endpoint overrides, repository token, node configuration or stored login.
-    return confirmUpload(pin, () => execFileSync(process.execPath, [cli, 'publish', '--oidc', '--packagePath', file], {
+    return confirmUpload(pin, () => io.exec(process.execPath, [cli, 'publish', '--oidc', '--packagePath', file], {
         cwd: home, stdio: 'ignore', timeout: 180000,
-        env: {
-            HOME: home, CI: 'true', GITHUB_ACTIONS: 'true',
-            ACTIONS_ID_TOKEN_REQUEST_URL: process.env.ACTIONS_ID_TOKEN_REQUEST_URL,
-            ACTIONS_ID_TOKEN_REQUEST_TOKEN: process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN
-        }
-    }), readMarket);
+        env: { HOME: home, CI: 'true', GITHUB_ACTIONS: 'true', ...io.identity() }
+    }), io.readMarket, io.now, io.wait);
 }
 
-function github() {
-    const { root, pin } = verify('after-market');
+function github(ctx, io) {
+    const { root, pin } = verify('after-market', ctx, io);
     const tag = 'v' + pin.version;
-    const commit = process.env.GITHUB_SHA;
-    const gh = (args, input) => JSON.parse(execFileSync('gh', ['api', ...args],
+    const commit = ctx.GITHUB_SHA;
+    const gh = (args, input) => JSON.parse(io.exec('gh', ['api', ...args],
         { input, stdio: 'pipe', timeout: 60000 }));
     const endpoint = '/repos/' + repo;
     const post = (suffix, body) => gh([endpoint + suffix, '--method', 'POST', '--input', '-'], JSON.stringify(body));
@@ -56,22 +51,34 @@ function github() {
     console.log('Verified GitHub Release', release.id, tag, commit);
 }
 
-async function main() {
+async function deliver(job, ctx, io) {
     try {
-        if (process.argv[2] === 'marketplace') {
-            await marketplace();
-        } else if (process.argv[2] === 'github') {
-            github();
+        if (job === 'marketplace') {
+            await marketplace(ctx, io);
+        } else if (job === 'github') {
+            github(ctx, io);
         } else {
             throw new Error('No such operation');
         }
+        return 0;
     } catch (error) {
-        if (error.message === 'Marketplace visibility timeout') console.error(error.message);
-        else if (error.name === 'AssertionError') console.error(error.message.split('\n')[0]);
-        else console.error('Operation failed', error.code || 'unknown state');
-        console.error('STOP. Reconcile Marketplace, refs, releases and assets before any manual recovery.');
-        process.exitCode = 1;
+        if (error.message === 'Marketplace visibility timeout') io.error(error.message);
+        else if (error.name === 'AssertionError') io.error(error.message.split('\n')[0]);
+        else io.error('Operation failed', error.code || 'unknown state');
+        io.error('STOP. Reconcile Marketplace, refs, releases and assets before any manual recovery.');
+        return 1;
     }
 }
 
-if (require.main === module) main();
+if (require.main === module) {
+    // No flag, input or environment setting selects test adapters or skips verification.
+    const live = {
+        ...reads, exec: require('node:child_process').execFileSync, error: console.error,
+        identity: () => ({
+            ACTIONS_ID_TOKEN_REQUEST_URL: process.env.ACTIONS_ID_TOKEN_REQUEST_URL,
+            ACTIONS_ID_TOKEN_REQUEST_TOKEN: process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN
+        })
+    };
+    deliver(process.argv[2], process.env, live).then(code => { process.exitCode = code; });
+}
+module.exports = { deliver };
