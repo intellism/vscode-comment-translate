@@ -13,7 +13,7 @@ on:
         type: string
         required: false
       suite:
-        description: Installed VSIX scenario (release requires a version-only commit)
+        description: Installed VSIX scenario (see release acceptance for eligible revisions)
         type: choice
         options: [smoke, '316', '319', '328', all, release, rehearse]
         default: smoke
@@ -72,21 +72,26 @@ jobs:
       revision: ${{ steps.identity.outputs.revision }}
       tree: ${{ steps.identity.outputs.tree }}
       parents: ${{ steps.identity.outputs.parents }}
+      kind: ${{ steps.admission.outputs.kind }}
       digest: ${{ steps.fingerprint.outputs.digest }}
+      checked: ${{ steps.checked.outputs.artifact-id }}
+      archive: ${{ steps.checked.outputs.artifact-digest }}
     steps:
       - name: Require an immutable candidate
         if: inputs.revision != ''
         env:
           REVISION: ${{ inputs.revision }}
         run: '[[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]'
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ inputs.revision || github.sha }}
-          persist-credentials: false
+      # Set up Node before a candidate .npmrc can affect tool discovery.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24.13.0'
           package-manager-cache: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+          fetch-depth: ${{ inputs.suite == 'release' && '0' || '1' }}
       - name: Record the tested revision
         id: identity
         env:
@@ -103,11 +108,33 @@ jobs:
           echo "parents=$parents" | tee -a "$GITHUB_OUTPUT"
           echo "PR=$PR_NUMBER base=$BASE head=$HEAD_SHA checkout=$(git rev-parse HEAD) workflow=$WORKFLOW_SHA"
           node --version
-          npm --version
+      - name: Admit the release candidate with the protected driver
+        id: admission
+        if: github.event_name == 'workflow_dispatch' && inputs.suite == 'release'
+        env:
+          CT_REVISION: ${{ steps.identity.outputs.revision }}
+          CT_TREE_SHA: ${{ steps.identity.outputs.tree }}
+          CT_PARENTS: ${{ steps.identity.outputs.parents }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/master
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          driver="$RUNNER_TEMP/release-driver/scripts"
+          mkdir -p "$driver"
+          git show "$GITHUB_SHA:scripts/check-outcomes.js" > "$driver/check-outcomes.js"
+          git show "$GITHUB_SHA:scripts/release-prepare.js" > "$driver/release-prepare.js"
+          if [[ "$CT_PARENTS" == *" "* ]]; then
+            git show "$GITHUB_SHA:scripts/icon-acceptance.js" > "$driver/icon-acceptance.js"
+          fi
+          node "$driver/release-prepare.js" preflight >> "$GITHUB_OUTPUT"
+      - run: npm --version
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Check types, lint, repository rules and all Jest results
         id: checks
         run: npm run check
+      - name: Exercise release assembly offline
+        if: github.event_name != 'workflow_dispatch' || steps.admission.outputs.kind == 'icon'
+        run: node --test scripts/acceptance-cases.js
       - name: Check the update-only publisher with synthetic offline services
         run: |
           npm ci --prefix scripts/promotion/tools --ignore-scripts --no-audit --no-fund
@@ -125,6 +152,7 @@ jobs:
           echo "Verified VSIX SHA-256 $digest"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: checked
         with:
           name: checked-vsix
           path: ${{ runner.temp }}/comment-translate.vsix
@@ -132,6 +160,8 @@ jobs:
           retention-days: 14
       - name: Require all checks to have run
         if: always()
+        # Even a rejected release reaches this step. Never run its checkout here.
+        working-directory: ${{ inputs.suite == 'release' && format('{0}/release-driver', runner.temp) || github.workspace }}
         env:
           CHECKS: ${{ steps.checks.outcome }}
           PACKAGE: ${{ steps.package.outcome }}
@@ -179,6 +209,11 @@ jobs:
             sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install --no-install-recommends -y "${packages[@]}"
           fi
           test -n "$(fc-list :charset=ff1a family)"
+      - name: Check the icon package with the driver before installation
+        if: inputs.suite == 'release' && needs.build.outputs.kind == 'icon'
+        env:
+          CT_SHA256: ${{ needs.build.outputs.digest }}
+        run: node scripts/icon-acceptance.js inspect
       - name: Exercise the installed package
         env:
           CT_REVISION: ${{ needs.build.outputs.revision }}
@@ -187,6 +222,12 @@ jobs:
           CT_SHA256: ${{ needs.build.outputs.digest }}
           CT_SUITE: ${{ matrix.suite }}
         run: node scripts/run-host.js
+      - name: Bind the installed merge evidence to this build and attempt
+        if: inputs.suite == 'release' && needs.build.outputs.kind == 'icon'
+        env:
+          CT_CHECKED: ${{ needs.build.outputs.checked }}
+          CT_ARCHIVE: ${{ needs.build.outputs.archive }}
+        run: node scripts/icon-acceptance.js bind
       - name: Retain host evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -220,3 +261,5 @@ jobs:
       digest: ${{ needs.build.outputs.digest }}
       tree: ${{ needs.build.outputs.tree }}
       parents: ${{ needs.build.outputs.parents }}
+      checked: ${{ needs.build.outputs.checked }}
+      archive: ${{ needs.build.outputs.archive }}

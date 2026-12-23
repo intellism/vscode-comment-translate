@@ -28,3 +28,5 @@ Keep lifecycle wiring in `src/extension.ts`. Pass resources into new modules. Do
 ## Release preparation
 
 Follow [release policy](docs/release-policy.md) and [acceptance](docs/release-acceptance.md). Work from the latest published tag and current master. Keep preparation in one version-only draft per candidate. The maintainer decides on publication. Technical approval never grants permission to merge, tag, publish or access credentials. Hand off the exact VSIX digest, candidate and driver commits, evidence, skips and remaining risks. Never rebuild a reviewed package for delivery.
+
+For the already merged 3.1.1 version, follow the [icon-only acceptance procedure](docs/release-acceptance.md#311-icon-acceptance) on draft #339. Keep the original version branch intact. This procedure grants no delivery permission.
