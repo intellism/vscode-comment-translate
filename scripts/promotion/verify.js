@@ -5,7 +5,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { checkVersion, notes, validateReports } = require('../release-prepare');
-const { original, recoveryPins, checkIncident } = require('./recovery');
+const { original, recoveryPins, checkIncident, checkRecoveryMarket, recoveryNotice } = require('./recovery');
 const { failure } = require('./diagnostics');
 const { repo, suites, sha, checkPins, checkSource, checkCommit, checkMarket, checkGitHub,
     authorize, checkApproval } = require('./policy');
@@ -50,7 +50,9 @@ function releasePins(ctx, git) {
     for (const field of fields) assert.equal(typeof request[field], 'string', 'invalid release input');
     assert.match(ctx.GITHUB_SHA, /^[a-f0-9]{40}$/);
     for (const field of ['run', 'artifact']) assert.match(request[field], /^[1-9]\d{0,14}$/);
-    if (request.operation === 'complete-3.1.1') return recoveryPins(request, ctx.GITHUB_SHA, git);
+    if (['complete-3.1.1', 'recover-3.1.1'].includes(request.operation)) {
+        return recoveryPins(request, ctx.GITHUB_SHA, git);
+    }
     assert.ok(request.operation === 'publish' && request.version !== original.version &&
         request.run !== original.run && request.artifact !== original.artifact, 'spent release');
     const [tree, base, revision, ...extra] = git('show', '-s', '--format=%T %P', ctx.GITHUB_SHA).split(' ');
@@ -134,6 +136,16 @@ function readMarket(timeout = 10000) {
     return parseListing(html);
 }
 
+// Fixed public endpoint. Decode HTTP compression before hashing the VSIX. Never follow redirects.
+function readTarget() {
+    const response = execFileSync('curl', ['-qsS', '--compressed', '--proto', '=https', '--max-time', '45',
+        '--max-filesize', '16777216', '--write-out', '%{http_code}',
+        'https://marketplace.visualstudio.com/_apis/public/gallery/publishers/intellsmi/vsextensions/comment-translate/3.1.1/vspackage'
+    ], options);
+    const status = Number(response.subarray(-3).toString());
+    return { status, digest: status === 200 ? sha(response.subarray(0, -3)) : undefined };
+}
+
 function checkRemote(pin, ctx, phase, { get, git }) {
     const head = name => get('/git/ref/heads/' + name).object.sha;
     assert.equal(head('codex/release-' + pin.version), pin.revision, 'candidate moved');
@@ -161,19 +173,21 @@ function checkRemote(pin, ctx, phase, { get, git }) {
     if (pin.merge) checkIncident(ctx, get, env.id);
     if (phase !== 'preflight') {
         assert.equal(String(env.id), ctx.PRODUCTION_ID, 'production replaced');
-        checkApproval(get('/actions/runs/' + ctx.GITHUB_RUN_ID + '/approvals'), env.id);
+        const approvals = get('/actions/runs/' + ctx.GITHUB_RUN_ID + '/approvals');
+        if (pin.merge) assert.equal(approvals.length, 1, 'recovery approval count');
+        checkApproval(approvals, env.id);
     }
     return env.id;
 }
 
-const reads = Object.freeze({ git, get, api, readMarket });
+const reads = Object.freeze({ git, get, api, readMarket, readTarget });
 function verify(phase, ctx = process.env, io = reads) {
     assert.ok(['rehearse', 'preflight', 'before-market', 'reconcile', 'after-market'].includes(phase));
     const { git, get, api, readMarket } = io;
     const source = phase === 'rehearse' ? { ...require('./accepted.json') } : releasePins(ctx, git);
     if (phase === 'rehearse') checkPins(source);
-    if (phase === 'reconcile') assert.ok(source.merge, 'recovery only');
-    if (phase === 'before-market') assert.ok(!source.merge, 'no upload during recovery');
+    if (phase === 'reconcile') assert.equal(source.operation, 'complete-3.1.1', 'GitHub recovery only');
+    if (phase === 'before-market') assert.notEqual(source.operation, 'complete-3.1.1', 'no upload during completion');
     assert.match(source.version, /^\d{1,8}\.\d{1,8}\.\d{1,8}$/);
     assert.equal(git('rev-parse', 'HEAD'), ctx.GITHUB_SHA, 'checkout drift');
     console.log('checkout', ctx.GITHUB_SHA, 'workflow', ctx.GITHUB_WORKFLOW_SHA, 'phase', phase);
@@ -189,7 +203,8 @@ function verify(phase, ctx = process.env, io = reads) {
         'VSIX', pin.sha256, 'notes', pin.notesSha256);
     const market = readMarket();
     // No public 404, old version or dispatch assertion proves non-receipt.
-    checkMarket(pin, market, pin.merge ? 'after-market' : phase);
+    if (pin.merge) checkRecoveryMarket(pin, phase, market, io.readTarget);
+    else checkMarket(pin, market, phase);
     console.log('Confirmed Marketplace', market.MoreInfo.VersionValue);
     const production = checkRemote(pin, ctx, phase, io);
     return { data, root, log, pin, production, fingerprint };
@@ -199,6 +214,11 @@ if (require.main === module) {
     try {
         const phase = process.argv[2];
         const result = verify(phase);
+        if (phase === 'preflight' && result.pin.merge) {
+            const notice = recoveryNotice(result.pin);
+            console.log(notice);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, notice);
+        }
         if (phase === 'rehearse') require('./negative')(result, { unpack, verifyFiles, vsix });
         if (phase === 'preflight') fs.appendFileSync(process.env.GITHUB_OUTPUT, 'production=' + result.production + '\nfingerprint=' + result.fingerprint + '\n');
     } catch (error) {

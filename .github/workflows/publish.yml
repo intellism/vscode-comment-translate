@@ -4,10 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Publish a fresh release or finish only GitHub for the confirmed 3.1.1 package
+        description: >-
+          complete-3.1.1 is GitHub only. Before recover-3.1.1 independently verify and record
+          no effective receipt, nothing pending and permission to resubmit. Never dispatch to check.
         required: true
         type: choice
-        options: [publish, complete-3.1.1]
+        options: [publish, complete-3.1.1, recover-3.1.1]
         default: publish
       version:
         description: Approved version for Marketplace and GitHub
@@ -89,7 +91,7 @@ jobs:
       github.workflow_ref == 'intellism/vscode-comment-translate/.github/workflows/publish.yml@refs/heads/master' &&
       github.workflow_sha == github.sha &&
       github.run_attempt == '1' &&
-      inputs.operation == 'publish'
+      (inputs.operation == 'publish' || inputs.operation == 'recover-3.1.1')
     environment: production
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -184,7 +186,8 @@ jobs:
       github.workflow_sha == github.sha &&
       github.run_attempt == '1' &&
       !cancelled() && needs.preflight.result == 'success' &&
-      ((inputs.operation == 'publish' && needs.marketplace.result == 'success' && needs.reconcile.result == 'skipped') ||
+      (((inputs.operation == 'publish' || inputs.operation == 'recover-3.1.1') &&
+      needs.marketplace.result == 'success' && needs.reconcile.result == 'skipped') ||
       (inputs.operation == 'complete-3.1.1' && needs.marketplace.result == 'skipped' && needs.reconcile.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10

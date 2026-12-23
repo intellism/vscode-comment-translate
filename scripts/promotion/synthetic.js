@@ -444,38 +444,49 @@ test('GitHub create refuses redirection without a second write', async () => {
     assert.equal(calls, 1);
 });
 
-const { original, recoveryPins, checkIncident } = require('./recovery');
+const { original, baselineDigest, recoveryPins, checkIncident, recoveryNotice, checkRecoveryMarket } = require('./recovery');
 const recovery = { operation: 'complete-3.1.1', version: '3.1.1', run: '51284373633', artifact: '17643585143' };
+const resubmit = { ...recovery, operation: 'recover-3.1.1' };
 const request = { ...ctx, CT_REQUEST: JSON.stringify(recovery) };
 const initial = '6c7e86e93435c3bad4ec3d2b5dd54e3eaee09de2';
+const correction = 'c9f700be665f9ff40f3189be5a85c30523951f49';
+const fix = 'ed0141fd3c7c123d4753292463b63113a4bb32af';
+const fixTree = '7430e2cf68f484bb6b8d1f95ecaef2b3350104d1';
 const commonFiles = ['docs/publishing.md', 'scripts/governance.test.js', 'scripts/promotion/diagnostics.js',
     'scripts/promotion/recovery.js', 'scripts/promotion/synthetic.js', 'scripts/promotion/tools/fake-runner.js',
     'scripts/promotion/tools/marketplace.js', 'scripts/promotion/tools/offline.js',
     'scripts/promotion/tools/package-lock.json', 'scripts/promotion/tools/package.json'];
 const deployment = {
-    [master]: [tree, original.merge, revision], [revision]: [tree, initial],
+    [master]: [tree, fix, revision], [revision]: [tree, fix],
+    [fix]: [fixTree, original.merge, correction], [correction]: [fixTree, initial],
     [initial]: ['ef257a657ea36d24f012b8b2e6242286da355fa9', original.merge],
     [original.merge]: [original.tree, original.base, original.revision],
-    prHead: revision,
+    priorHead: correction, prHead: revision,
     paths: {
         [initial]: [...commonFiles, '.github/workflows/pr.yml', '.github/workflows/publish.yml',
             'scripts/promotion/deliver.js', 'scripts/promotion/policy.js', 'scripts/promotion/verify.js',
             'scripts/promotion/visibility.js'].sort(),
-        [revision]: [...commonFiles, 'scripts/promotion/archive.py'].sort()
+        [correction]: [...commonFiles, 'scripts/promotion/archive.py'].sort(),
+        [revision]: ['.github/workflows/publish.yml', 'docs/publishing.md', 'scripts/governance.test.js',
+            'scripts/promotion/recovery.js', 'scripts/promotion/synthetic.js', 'scripts/promotion/tools/fake-runner.js',
+            'scripts/promotion/tools/marketplace.js', 'scripts/promotion/tools/offline.js', 'scripts/promotion/verify.js']
     },
-    modes: { [initial]: '100644', [revision]: '100644' }
+    modes: { [initial]: '100644', [correction]: '100644', [revision]: '100644' }
 };
 function history(data) {
     return (...args) => {
         if (args[0] === 'show') return data[args.at(-1)].join(' ');
         if (args[0] === 'rev-parse') return original.previousCommit;
         if (args[0] === 'ls-remote') {
-            assert.deepEqual(args.slice(1), ['--refs', 'https://github.com/' + repo + '.git', 'refs/pull/337/head']);
-            return data.prHead + '\trefs/pull/337/head';
+            assert.deepEqual(args.slice(1, 3), ['--refs', 'https://github.com/' + repo + '.git']);
+            if (args[3] === 'refs/pull/337/head') return data.priorHead + '\t' + args[3];
+            assert.equal(args[3], 'refs/pull/338/head');
+            return data.prHead + '\t' + args[3];
         }
         if (args[0] === 'diff') {
             const to = args.at(-1);
-            assert.deepEqual(args.slice(1, -1), ['--no-renames', '--name-only', to === initial ? original.merge : initial]);
+            const from = { [initial]: original.merge, [correction]: initial, [revision]: fix };
+            assert.deepEqual(args.slice(1, -1), ['--no-renames', '--name-only', from[to]]);
             return data.paths[to].join('\n');
         }
         const to = args[1];
@@ -491,8 +502,20 @@ test('3.1.1 completion binds the original package and cannot enter the publisher
     assert.throws(() => verify('preflight', { ...ctx,
         CT_REQUEST: JSON.stringify({ ...recovery, operation: 'publish' }) }, io), /spent release/);
     assert.throws(() => verify('reconcile', ctx, io), /recovery only/);
-    for (const name of ['version', 'run', 'artifact']) {
-        assert.throws(() => recoveryPins({ ...recovery, [name]: '1' }, master, history(deployment)), /recovery input/);
+    assert.match(recoveryNotice(pin), /GitHub only/);
+    const update = recoveryPins(resubmit, master, history(deployment));
+    assert.deepEqual(update, { ...pin, operation: resubmit.operation });
+    assert.match(recoveryNotice(update), /independently verify and record no effective receipt, nothing pending/);
+    for (const change of [{ force: true }, { ticket: '123' }, { confirmed: true }]) {
+        assert.throws(() => verify('preflight', { ...ctx,
+            CT_REQUEST: JSON.stringify({ ...resubmit, ...change }) }, io), /unexpected release input/);
+    }
+    assert.throws(() => verify('reconcile', { ...ctx, CT_REQUEST: JSON.stringify(resubmit) },
+        { git: history(deployment) }), /recovery only/);
+    for (const op of [recovery, resubmit]) {
+        for (const name of ['version', 'run', 'artifact']) {
+            assert.throws(() => recoveryPins({ ...op, [name]: '1' }, master, history(deployment)), /recovery input/);
+        }
     }
 });
 for (const [name, change, reason] of [
@@ -502,32 +525,79 @@ for (const [name, change, reason] of [
     ['moved baseline', d => { d[master][1] = base; }, /deployment parents/],
     ['missing PR ref', d => { d.prHead = ''; }, /deployment PR head/],
     ['replaced PR head', d => { d.prHead = base; }, /deployment PR head/],
+    ['replaced prior PR head', d => { d.priorHead = revision; }, /deployment PR head/],
+    ['prior merge tree', d => { d[fix][0] = tree; }, /fix merge/],
+    ['prior merge parent', d => { d[fix][2] = revision; }, /fix merge/],
+    ['third prior merge parent', d => d[fix].push(base), /fix merge/],
     ['extra head after correction', d => { d[master][2] = d.prHead = base; d[base] = [tree, revision]; }, /tree or history/],
     ['edited merge tree', d => { d[master][0] = revision; }, /tree or history/],
     ['initial tree', d => { d[initial][0] = tree; }, /initial commit/],
     ['extra initial parent', d => d[initial].push(base), /initial commit/],
     ['inserted initial parent', d => { d[initial][1] = base; }, /initial commit/],
-    ['extra correction parent', d => d[revision].push(base), /tree or history/],
-    ['skipped initial', d => { d[revision][1] = original.merge; }, /tree or history/],
-    ['skipped correction', d => { d[master][2] = d.prHead = initial; }, /tree or history/],
-    ['substituted initial', d => { d[revision][1] = base; d[base] = d[initial]; }, /tree or history/],
-    ['inserted commit', d => { d[revision][1] = base; d[base] = [tree, initial]; }, /tree or history/],
+    ['extra correction parent', d => d[correction].push(base), /correction history/],
+    ['skipped initial', d => { d[correction][1] = original.merge; }, /correction history/],
+    ['skipped correction', d => { d[fix][2] = initial; }, /fix merge/],
+    ['substituted initial', d => { d[correction][1] = base; d[base] = d[initial]; }, /correction history/],
+    ['inserted commit', d => { d[correction][1] = base; d[base] = [tree, initial]; }, /correction history/],
+    ['skipped deployment', d => { d[revision][1] = correction; }, /tree or history/],
+    ['extra recovery parent', d => d[revision].push(base), /tree or history/],
     ['initial product edit', d => d.paths[initial].push('src/extension.ts'), /deployment scope/],
     ['initial missing file', d => d.paths[initial].pop(), /deployment scope/],
-    ['correction product edit', d => d.paths[revision].push('src/extension.ts'), /deployment scope/],
-    ['correction workflow edit', d => d.paths[revision].unshift('.github/workflows/publish.yml'), /deployment scope/],
-    ['correction missing file', d => d.paths[revision].pop(), /deployment scope/],
+    ['correction product edit', d => d.paths[correction].push('src/extension.ts'), /deployment scope/],
+    ['correction workflow edit', d => d.paths[correction].unshift('.github/workflows/publish.yml'), /deployment scope/],
+    ['correction missing file', d => d.paths[correction].pop(), /deployment scope/],
+    ['recovery product edit', d => d.paths[revision].push('src/extension.ts'), /deployment scope/],
+    ['recovery missing file', d => d.paths[revision].pop(), /deployment scope/],
+    ['recovery symlink', d => { d.modes[revision] = '120000'; }, /deployment file type/],
     ['initial symlink', d => { d.modes[initial] = '120000'; }, /deployment file type/],
-    ['correction executable', d => { d.modes[revision] = '100755'; }, /deployment file type/]
+    ['correction executable', d => { d.modes[correction] = '100755'; }, /deployment file type/]
 ]) {
     test('3.1.1 deployment refuses ' + name, () => {
         const data = structuredClone(deployment);
         change(data);
-        assert.throws(() => recoveryPins(recovery, master, history(data)), reason);
+        for (const op of [recovery, resubmit]) assert.throws(() => recoveryPins(op, master, history(data)), reason);
     });
 }
 
-test('completion requires one exact failure, its owner approval, one new run and no reruns', () => {
+function publicListing(version, digest) {
+    return {
+        MoreInfo: { ...market(version).MoreInfo, IsPublic: true },
+        Versions: [{ version, targetPlatform: null }],
+        ExtensionProperties: { 'Microsoft.VisualStudio.Services.VsixSha256': digest }
+    };
+}
+const previousPublic = publicListing('3.1.0', baselineDigest);
+const originalPublic = publicListing('3.1.1', original.sha256);
+const available = { status: 200, digest: original.sha256 };
+const absent = { status: 404 };
+test('only the exact public package completes GitHub and the update path rechecks for vetoes', () => {
+    for (const op of [resubmit, recovery]) {
+        const pin = recoveryPins(op, master, history(deployment));
+        const approval = op === resubmit ? 'before-market' : 'reconcile';
+        for (const phase of ['preflight', approval, 'after-market']) {
+            const before = op === resubmit && phase !== 'after-market';
+            const listing = before ? previousPublic : originalPublic;
+            const target = before ? absent : available;
+            let reads = 0;
+            checkRecoveryMarket(pin, phase, listing, () => { reads++; return target; });
+            assert.equal(reads, 1);
+            const check = (page, result) => checkRecoveryMarket(pin, phase, page, () => result);
+            assert.throws(() => check(before ? originalPublic : previousPublic, target), /Marketplace version/);
+            assert.throws(() => check(listing, before ? available : absent), /public/);
+            assert.throws(() => check({ ...listing, MoreInfo: { ...listing.MoreInfo, IsPublic: false } }, target), /public/);
+            assert.throws(() => check({ ...listing, Versions: listing.Versions.concat(listing.Versions) }, target),
+                /ambiguous|duplicate/);
+            assert.throws(() => check(publicListing(listing.MoreInfo.VersionValue, sha('wrong')), target), /digest|baseline/);
+            for (const status of [0, 202, 302, 401, 403, 409, 500]) {
+                assert.throws(() => check(listing, { status }), /public/);
+            }
+            assert.throws(() => check(listing, { status: 200, digest: sha('wrong') }), /public/);
+            assert.throws(() => checkRecoveryMarket(pin, phase, listing, () => { throw Error('timeout'); }), /timeout/);
+        }
+    }
+});
+
+test('both recovery operations require one exact failure, owner approval, one new run and no reruns', () => {
     const current = { ...runs.workflow_runs[0], run_number: 2, workflow_id: 465102104,
         status: 'in_progress', conclusion: null };
     const prior = { ...current, id: 51295255776, head_sha: original.merge, run_number: 1,
@@ -549,7 +619,7 @@ test('completion requires one exact failure, its owner approval, one new run and
         d => { d.list.workflow_runs[1].conclusion = 'success'; }, d => { d.list.workflow_runs[1].actor.id++; },
         d => { d.list.workflow_runs[1].head_sha = master; }, d => d.jobs.jobs.pop(),
         d => { d.jobs.jobs[2].conclusion = 'success'; }, d => { d.jobs.jobs[1].run_attempt++; },
-        d => { d.approvals = []; }
+        d => { d.approvals = []; }, d => d.approvals.push(approval)
     ]) {
         const copy = structuredClone(data);
         change(copy);

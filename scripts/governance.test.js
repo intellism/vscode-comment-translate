@@ -297,7 +297,11 @@ function verifyPromotion(all) {
     assert.deepEqual(Object.keys(publish.on.workflow_dispatch.inputs), ['operation', 'version', 'run', 'artifact']);
     assert.deepEqual(publish.permissions, {});
     assert.deepEqual(publish.concurrency, { group: 'comment-translate-production', 'cancel-in-progress': false });
-    assert.deepEqual(publish.on.workflow_dispatch.inputs.operation.options, ['publish', 'complete-3.1.1']);
+    const { operation } = publish.on.workflow_dispatch.inputs;
+    assert.deepEqual(operation.options, ['publish', 'complete-3.1.1', 'recover-3.1.1']);
+    assert.equal(operation.default, 'publish');
+    assert.equal(operation.type, 'choice');
+    assert.match(operation.description, /no effective receipt, nothing pending and permission to resubmit/);
     const { preflight, marketplace, reconcile, release } = publish.jobs;
     assert.equal(reconcile.needs, 'preflight');
     assert.equal(reconcile.environment, 'production');
@@ -317,10 +321,11 @@ function verifyPromotion(all) {
     assert.doesNotMatch(JSON.stringify(publish), /secrets\.|pull_request|npm exec|npx |npm run|--skip-duplicate/);
     const owner = "github.event_name == 'workflow_dispatch' && github.repository == 'intellism/vscode-comment-translate' && github.repository_id == '153733322' && github.repository_owner_id == '442894' && github.actor_id == '442894' && github.actor == 'intellism' && github.triggering_actor == 'intellism' && github.ref == 'refs/heads/master' && github.ref_protected && github.workflow_ref == 'intellism/vscode-comment-translate/.github/workflows/publish.yml@refs/heads/master' && github.workflow_sha == github.sha && github.run_attempt == '1'";
     assert.equal(preflight.if, owner);
-    assert.equal(marketplace.if, owner + " && inputs.operation == 'publish'");
+    const upload = "(inputs.operation == 'publish' || inputs.operation == 'recover-3.1.1')";
+    assert.equal(marketplace.if, owner + ' && ' + upload);
     assert.equal(reconcile.if, owner + " && inputs.operation == 'complete-3.1.1'");
     assert.equal(release.if, owner + " && !cancelled() && needs.preflight.result == 'success' && " +
-        "((inputs.operation == 'publish' && needs.marketplace.result == 'success' && needs.reconcile.result == 'skipped') || " +
+        "((" + upload + " && needs.marketplace.result == 'success' && needs.reconcile.result == 'skipped') || " +
         "(inputs.operation == 'complete-3.1.1' && needs.marketplace.result == 'skipped' && needs.reconcile.result == 'success'))");
     for (const job of [rehearse, preflight, marketplace, reconcile, release]) {
         assert.equal(job['continue-on-error'], undefined);
@@ -359,6 +364,9 @@ test('only an approved owner dispatch can leave read-only checks', () => {
         (r, p) => { p.jobs.marketplace.steps[0].with.ref = '${{ inputs.version }}'; },
         (r, p) => { p.jobs.reconcile.permissions['id-token'] = 'write'; },
         (r, p) => { p.jobs.reconcile.environment = undefined; },
+        (r, p) => { p.jobs.marketplace.if = p.jobs.reconcile.if; },
+        (r, p) => { p.on.workflow_dispatch.inputs.operation.default = 'recover-3.1.1'; },
+        (r, p) => { p.on.workflow_dispatch.inputs.operation.options.push('force'); },
         (r, p) => { p.jobs.release.if = 'always()'; },
         (r, p) => { p.jobs.release.permissions['id-token'] = 'write'; },
         (r, p) => { p.jobs.release.needs = 'preflight'; }

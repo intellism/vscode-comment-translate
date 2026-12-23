@@ -1,7 +1,7 @@
 'use strict';
-// A single GitHub-only completion of the original release. No "not received" input exists.
+// Two mutually exclusive outcomes for one incident. Neither input proves non-receipt.
 const assert = require('node:assert/strict');
-const { checkApproval } = require('./policy');
+const { checkApproval, checkMarket, repo } = require('./policy');
 
 const original = Object.freeze({
     version: '3.1.1', run: '51284373633', artifact: '17643585143',
@@ -17,6 +17,10 @@ const original = Object.freeze({
 });
 const initial = '6c7e86e93435c3bad4ec3d2b5dd54e3eaee09de2';
 const initialTree = 'ef257a657ea36d24f012b8b2e6242286da355fa9';
+const correction = 'c9f700be665f9ff40f3189be5a85c30523951f49';
+const deployedFix = 'ed0141fd3c7c123d4753292463b63113a4bb32af';
+const fixTree = '7430e2cf68f484bb6b8d1f95ecaef2b3350104d1';
+const baselineDigest = '867dc6d9aacdaf72d630e78c2e445d47f1935a86de733688cc6239f71f7fa0af';
 const shared = [
     'docs/publishing.md', 'scripts/governance.test.js',
     ...['diagnostics.js', 'recovery.js', 'synthetic.js', 'tools/marketplace.js', 'tools/offline.js',
@@ -27,6 +31,11 @@ const initialFiles = [
     ...['deliver.js', 'policy.js', 'verify.js', 'visibility.js'].map(file => 'scripts/promotion/' + file)
 ].sort();
 const correctionFiles = [...shared, 'scripts/promotion/archive.py'].sort();
+const recoveryFiles = [
+    '.github/workflows/publish.yml', 'docs/publishing.md', 'scripts/governance.test.js',
+    ...['recovery.js', 'synthetic.js', 'verify.js', 'tools/marketplace.js', 'tools/offline.js',
+        'tools/fake-runner.js'].map(file => 'scripts/promotion/' + file)
+].sort();
 
 function checkDelta(git, from, to, expected) {
     const paths = git('diff', '--no-renames', '--name-only', from, to).split('\n');
@@ -37,6 +46,7 @@ function checkDelta(git, from, to, expected) {
 }
 
 function recoveryPins(request, deployment, git) {
+    assert.ok(['complete-3.1.1', 'recover-3.1.1'].includes(request.operation), 'recovery operation');
     for (const field of ['version', 'run', 'artifact']) {
         assert.equal(request[field], original[field], 'recovery input');
     }
@@ -44,18 +54,56 @@ function recoveryPins(request, deployment, git) {
     const { merge, base, tree, revision, previousCommit } = original;
     assert.deepEqual(history(merge), [tree, base, revision], 'original merge');
     assert.equal(git('rev-parse', 'refs/tags/v3.1.0^{commit}'), previousCommit, 'previous tag moved');
-    // A commit cannot embed its own SHA. Bind the correction to GitHub's head ref for this PR.
-    const [deployed, first, head, ...rest] = history(deployment);
-    assert.ok(first === merge && /^[a-f0-9]{40}$/.test(head) && !rest.length, 'deployment parents');
-    const ref = 'refs/pull/337/head';
-    assert.equal(git('ls-remote', '--refs', 'https://github.com/intellism/vscode-comment-translate.git', ref),
-        head + '\t' + ref, 'deployment PR head');
+    const checkHead = (number, sha) => {
+        const ref = 'refs/pull/' + number + '/head';
+        assert.equal(git('ls-remote', '--refs', 'https://github.com/' + repo + '.git', ref),
+            sha + '\t' + ref, 'deployment PR head');
+    };
+    checkHead(337, correction);
     assert.deepEqual(history(initial), [initialTree, merge], 'deployment initial commit');
-    assert.deepEqual(history(head), [deployed, initial], 'deployment tree or history');
+    assert.deepEqual(history(correction), [fixTree, initial], 'deployment correction history');
+    assert.deepEqual(history(deployedFix), [fixTree, merge, correction], 'deployment fix merge');
     checkDelta(git, merge, initial, initialFiles);
-    checkDelta(git, initial, head, correctionFiles);
+    checkDelta(git, initial, correction, correctionFiles);
+
+    // Bind the only new commit to its reviewed PR ref, even if the branch is deleted.
+    const [deployed, first, head, ...rest] = history(deployment);
+    assert.ok(first === deployedFix && /^[a-f0-9]{40}$/.test(head) && !rest.length, 'deployment parents');
+    checkHead(338, head);
+    assert.deepEqual(history(head), [deployed, deployedFix], 'deployment tree or history');
+    checkDelta(git, deployedFix, head, recoveryFiles);
     return { ...original, operation: request.operation, driver: base, driverRef: 'master',
         previousTag: 'v3.1.0', marketplace: '3.1.0' };
+}
+
+function recoveryNotice(pin) {
+    const instruction = pin.operation === 'recover-3.1.1'
+        ? 'One Marketplace update, then GitHub. Before dispatch the owner must independently verify and record ' +
+          'no effective receipt, nothing pending and permission to resubmit. Reject approval if any fact is uncertain ' +
+          'or another publisher could be active. Neither a 404 nor this workflow verifies hidden submissions.'
+        : 'GitHub only. No Marketplace upload or OIDC. Confirm the public package before approval.';
+    return ['## ' + pin.operation + ' for intellsmi.comment-translate', instruction,
+        'Incident 51295255776/1. Source ' + pin.run + '/1, artifact ' + pin.artifact + '.',
+        'VSIX SHA-256 ' + pin.sha256, 'Notes SHA-256 ' + pin.notesSha256,
+        'Tag v3.1.1 must point to ' + pin.merge + '. Never rerun or redispatch.'].join('\n\n') + '\n';
+}
+
+function checkRecoveryMarket(pin, phase, market, readTarget) {
+    const before = pin.operation === 'recover-3.1.1' && phase !== 'after-market';
+    checkMarket(pin, market, before ? 'before-market' : 'after-market');
+    assert.equal(market.MoreInfo.IsPublic, true, 'not a public listing');
+    assert.ok(!Object.hasOwn(market.ExtensionProperties, 'Microsoft.VisualStudio.Code.PreRelease'), 'prerelease');
+    const current = market.Versions.filter(v => v.version === market.MoreInfo.VersionValue);
+    assert.ok(current.length === 1 && current[0].targetPlatform == null, 'ambiguous public version');
+    if (before) {
+        assert.equal(market.ExtensionProperties?.['Microsoft.VisualStudio.Services.VsixSha256'],
+            baselineDigest, 'changed public baseline');
+        // A visible package or an inconclusive read vetoes upload. A 404 cannot establish non-receipt.
+        assert.equal(readTarget().status, 404, 'public target not clear');
+    } else {
+        const target = readTarget();
+        assert.ok(target.status === 200 && target.digest === pin.sha256, 'public package mismatch');
+    }
 }
 
 function checkIncident(ctx, get, environment) {
@@ -74,7 +122,9 @@ function checkIncident(ctx, get, environment) {
         prior.actor.id === 442894 && prior.triggering_actor.id === 442894 &&
         prior.status === 'completed' && prior.conclusion === 'failure', 'incident identity');
     const path = '/actions/runs/' + failed;
-    checkApproval(get(path + '/approvals'), environment);
+    const approvals = get(path + '/approvals');
+    assert.equal(approvals.length, 1, 'incident approval count');
+    checkApproval(approvals, environment);
     const { total_count, jobs } = get(path + '/attempts/1/jobs');
     assert.ok(total_count === 3 && jobs.length === 3, 'incident job count');
     for (const [id, name, result] of [[158456275285, 'preflight', 'success'],
@@ -84,4 +134,4 @@ function checkIncident(ctx, get, environment) {
             job.name === name && job.status === 'completed' && job.conclusion === result, 'incident jobs');
     }
 }
-module.exports = { original, recoveryPins, checkIncident };
+module.exports = { original, baselineDigest, recoveryPins, checkIncident, recoveryNotice, checkRecoveryMarket };
