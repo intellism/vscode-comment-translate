@@ -3,6 +3,12 @@ name: Publish reviewed VSIX
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: Publish a fresh release or finish only GitHub for the confirmed 3.1.1 package
+        required: true
+        type: choice
+        options: [publish, complete-3.1.1]
+        default: publish
       version:
         description: Approved version for Marketplace and GitHub
         required: true
@@ -26,7 +32,7 @@ env:
 
 jobs:
   preflight:
-    if: &owner >-
+    if: >-
       github.event_name == 'workflow_dispatch' &&
       github.repository == 'intellism/vscode-comment-translate' &&
       github.repository_id == '153733322' &&
@@ -70,7 +76,20 @@ jobs:
 
   marketplace:
     needs: preflight
-    if: *owner
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'intellism/vscode-comment-translate' &&
+      github.repository_id == '153733322' &&
+      github.repository_owner_id == '442894' &&
+      github.actor_id == '442894' &&
+      github.actor == 'intellism' &&
+      github.triggering_actor == 'intellism' &&
+      github.ref == 'refs/heads/master' &&
+      github.ref_protected &&
+      github.workflow_ref == 'intellism/vscode-comment-translate/.github/workflows/publish.yml@refs/heads/master' &&
+      github.workflow_sha == github.sha &&
+      github.run_attempt == '1' &&
+      inputs.operation == 'publish'
     environment: production
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -104,9 +123,69 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/promotion/deliver.js marketplace
 
+  reconcile:
+    needs: preflight
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'intellism/vscode-comment-translate' &&
+      github.repository_id == '153733322' &&
+      github.repository_owner_id == '442894' &&
+      github.actor_id == '442894' &&
+      github.actor == 'intellism' &&
+      github.triggering_actor == 'intellism' &&
+      github.ref == 'refs/heads/master' &&
+      github.ref_protected &&
+      github.workflow_ref == 'intellism/vscode-comment-translate/.github/workflows/publish.yml@refs/heads/master' &&
+      github.workflow_sha == github.sha &&
+      github.run_attempt == '1' &&
+      inputs.operation == 'complete-3.1.1'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    env:
+      PRODUCTION_ID: ${{ needs.preflight.outputs.production }}
+      FINGERPRINT: ${{ needs.preflight.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/promotion/
+            /scripts/release-prepare.js
+            /scripts/run-host.js
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.13.0'
+          package-manager-cache: false
+      - name: Recheck the exact public receipt and prior failed run after approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/promotion/verify.js reconcile
+
   release:
-    needs: [preflight, marketplace]
-    if: *owner
+    needs: [preflight, marketplace, reconcile]
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'intellism/vscode-comment-translate' &&
+      github.repository_id == '153733322' &&
+      github.repository_owner_id == '442894' &&
+      github.actor_id == '442894' &&
+      github.actor == 'intellism' &&
+      github.triggering_actor == 'intellism' &&
+      github.ref == 'refs/heads/master' &&
+      github.ref_protected &&
+      github.workflow_ref == 'intellism/vscode-comment-translate/.github/workflows/publish.yml@refs/heads/master' &&
+      github.workflow_sha == github.sha &&
+      github.run_attempt == '1' &&
+      !cancelled() && needs.preflight.result == 'success' &&
+      ((inputs.operation == 'publish' && needs.marketplace.result == 'success' && needs.reconcile.result == 'skipped') ||
+      (inputs.operation == 'complete-3.1.1' && needs.marketplace.result == 'skipped' && needs.reconcile.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

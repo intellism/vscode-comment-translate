@@ -294,23 +294,36 @@ function verifyPromotion(all) {
         assert.doesNotMatch(JSON.stringify(workflow), /deliver\.js|publish\.yml|id-token|secrets\.|git push/);
     }
     assert.deepEqual(Object.keys(publish.on), ['workflow_dispatch']);
-    assert.deepEqual(Object.keys(publish.on.workflow_dispatch.inputs), ['version', 'run', 'artifact']);
+    assert.deepEqual(Object.keys(publish.on.workflow_dispatch.inputs), ['operation', 'version', 'run', 'artifact']);
     assert.deepEqual(publish.permissions, {});
     assert.deepEqual(publish.concurrency, { group: 'comment-translate-production', 'cancel-in-progress': false });
-    const { preflight, marketplace, release } = publish.jobs;
-    assert.deepEqual(Object.keys(publish.jobs), ['preflight', 'marketplace', 'release']);
+    assert.deepEqual(publish.on.workflow_dispatch.inputs.operation.options, ['publish', 'complete-3.1.1']);
+    const { preflight, marketplace, reconcile, release } = publish.jobs;
+    assert.equal(reconcile.needs, 'preflight');
+    assert.equal(reconcile.environment, 'production');
+    assert.deepEqual(reconcile.permissions, read);
+    assert.equal(reconcile.steps.at(-1).run, 'node scripts/promotion/verify.js reconcile');
+    assert.ok(checks.jobs.build.steps.some(step => step.run?.endsWith(
+        'node --test scripts/promotion/synthetic.js scripts/promotion/tools/offline.js\n') && !step.if));
+    assert.deepEqual(Object.keys(publish.jobs), ['preflight', 'marketplace', 'reconcile', 'release']);
     assert.deepEqual(preflight.permissions, read);
     assert.equal(preflight.environment, undefined);
     assert.equal(marketplace.needs, 'preflight');
     assert.equal(marketplace.environment, 'production');
     assert.deepEqual(marketplace.permissions, { ...read, 'id-token': 'write' });
-    assert.deepEqual(release.needs, ['preflight', 'marketplace']);
+    assert.deepEqual(release.needs, ['preflight', 'marketplace', 'reconcile']);
     assert.deepEqual(release.permissions, { contents: 'write', actions: 'read' });
     assert.equal(release.environment, undefined);
     assert.doesNotMatch(JSON.stringify(publish), /secrets\.|pull_request|npm exec|npx |npm run|--skip-duplicate/);
-    for (const job of [rehearse, preflight, marketplace, release]) {
+    const owner = "github.event_name == 'workflow_dispatch' && github.repository == 'intellism/vscode-comment-translate' && github.repository_id == '153733322' && github.repository_owner_id == '442894' && github.actor_id == '442894' && github.actor == 'intellism' && github.triggering_actor == 'intellism' && github.ref == 'refs/heads/master' && github.ref_protected && github.workflow_ref == 'intellism/vscode-comment-translate/.github/workflows/publish.yml@refs/heads/master' && github.workflow_sha == github.sha && github.run_attempt == '1'";
+    assert.equal(preflight.if, owner);
+    assert.equal(marketplace.if, owner + " && inputs.operation == 'publish'");
+    assert.equal(reconcile.if, owner + " && inputs.operation == 'complete-3.1.1'");
+    assert.equal(release.if, owner + " && !cancelled() && needs.preflight.result == 'success' && " +
+        "((inputs.operation == 'publish' && needs.marketplace.result == 'success' && needs.reconcile.result == 'skipped') || " +
+        "(inputs.operation == 'complete-3.1.1' && needs.marketplace.result == 'skipped' && needs.reconcile.result == 'success'))");
+    for (const job of [rehearse, preflight, marketplace, reconcile, release]) {
         assert.equal(job['continue-on-error'], undefined);
-        if (job !== rehearse) assert.equal(job.if, "github.event_name == 'workflow_dispatch' && github.repository == 'intellism/vscode-comment-translate' && github.repository_id == '153733322' && github.repository_owner_id == '442894' && github.actor_id == '442894' && github.actor == 'intellism' && github.triggering_actor == 'intellism' && github.ref == 'refs/heads/master' && github.ref_protected && github.workflow_ref == 'intellism/vscode-comment-translate/.github/workflows/publish.yml@refs/heads/master' && github.workflow_sha == github.sha && github.run_attempt == '1'");
         for (const step of job.steps) {
             assert.equal(step.if, undefined);
             assert.equal(step['continue-on-error'], undefined);
@@ -328,7 +341,9 @@ function verifyPromotion(all) {
     assert.equal(marketplace.steps.at(-1).run, 'node scripts/promotion/deliver.js marketplace');
     assert.match(marketplace.steps.at(-2).run, /npm ci --prefix scripts\/promotion\/tools --ignore-scripts /);
     assert.equal(release.steps.at(-1).run, 'node scripts/promotion/deliver.js github');
-    assert.deepEqual(require('./promotion/tools/package.json').dependencies, { '@vscode/vsce': '4.1.1' });
+    assert.deepEqual(require('./promotion/tools/package.json').dependencies, {
+        '@vscode/vsce': '4.1.1', 'azure-devops-node-api': '12.5.0', 'sax': '2.0.0', 'typed-rest-client': '1.8.11'
+    });
 }
 
 test('only an approved owner dispatch can leave read-only checks', () => {
@@ -342,6 +357,9 @@ test('only an approved owner dispatch can leave read-only checks', () => {
         (r, p) => { p.jobs.marketplace.if = 'true'; },
         (r, p) => { p.jobs.marketplace.permissions.contents = 'write'; },
         (r, p) => { p.jobs.marketplace.steps[0].with.ref = '${{ inputs.version }}'; },
+        (r, p) => { p.jobs.reconcile.permissions['id-token'] = 'write'; },
+        (r, p) => { p.jobs.reconcile.environment = undefined; },
+        (r, p) => { p.jobs.release.if = 'always()'; },
         (r, p) => { p.jobs.release.permissions['id-token'] = 'write'; },
         (r, p) => { p.jobs.release.needs = 'preflight'; }
     ]) {
