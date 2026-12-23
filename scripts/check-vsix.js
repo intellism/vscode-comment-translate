@@ -22,7 +22,10 @@ if (require.main === module) {
     if (!archive) throw new Error('Usage: npm run check:vsix -- path/to/package.vsix');
     const entries = execFileSync('unzip', ['-Z1', archive], { encoding: 'utf8' }).trim().split(/\r?\n/);
     const wasm = fs.readdirSync('dist').filter(name => name.endsWith('.wasm'));
-    checkArchive(entries, files(), require('../package.json'), wasm);
+    const manifest = require('../package.json');
+    checkArchive(entries, files(), manifest, wasm);
+    execFileSync('python3', [require.resolve('./check_vsix_icon.py'), archive, manifest.icon],
+        { stdio: 'inherit' });
     console.log('Verified %d files in %s', entries.length, archive);
 }
 module.exports = { checkArchive };
