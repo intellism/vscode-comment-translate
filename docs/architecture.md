@@ -31,3 +31,7 @@ Pull requests and pushes to master exercise the installed extension on Linux. Fo
 | `all` | All three targeted scenarios, including Windows for 316 |
 
 For each comparison, verify the current base and head against the parents of the proposed merge. Run the affected suite on both revisions. A negative control should fail with the specific regression in `report.json`. A missing report, installation error or timeout is inconclusive. Keep the candidate identity, report and applicable preview screenshot with the review. Reassess after either side changes. Live translation services require separate validation.
+
+## Release boundary
+
+The manual release suite uses the existing read-only build and fresh desktop jobs. A [reusable assembly workflow](../.github/workflows/release-prepare.yml) reads artifacts from that run using the driver revision. It compares the full version-only diff, metadata, archive and evidence against [release acceptance](release-acceptance.md). It cannot publish. Maintainer approval is outside this workflow.

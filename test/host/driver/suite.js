@@ -203,7 +203,9 @@ exports.run = async () => {
             regression = await withSource(config, record, 'hover.txt', 'Test\n', doc =>
                 hover(doc, provider, record, config.phase === '328' ? 64 : 1));
         }
-        if (config.phase !== '328') {
+        if (config.phase === 'editor') {
+            await require('./editor').exercise(config, record, provider, until, withSource);
+        } else if (config.phase !== '328') {
             const text = (config.phase === '319' ? inline : fence).join(config.phase === '316' ? '\r\n' : '\n');
             regression = await withSource(config, record, 'preview.md', text, doc =>
                 preview(doc, provider, config, record));

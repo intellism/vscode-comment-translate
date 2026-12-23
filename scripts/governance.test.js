@@ -215,3 +215,57 @@ test('the desktop job must consume the checked VSIX and block on failure', () =>
         assert.throws(() => checkHostJob(broken));
     }
 });
+
+test('release preparation is manual, read-only and depends on the verified package', () => {
+    const checks = workflows['.github/workflows/pr.yml'];
+    const prepare = workflows['.github/workflows/release-prepare.yml'];
+    assert.ok(checks.on.workflow_dispatch.inputs.suite.options.includes('release'));
+    assert.deepEqual(checks.jobs.release.needs, ['build', 'verify']);
+    assert.equal(checks.jobs.release.if, "github.event_name == 'workflow_dispatch' && inputs.suite == 'release'");
+    assert.equal(checks.jobs.release.uses, './.github/workflows/release-prepare.yml');
+    assert.equal(checks.jobs.release.with.digest, '${{ needs.build.outputs.digest }}');
+    assert.deepEqual(Object.keys(prepare.on), ['workflow_call']);
+    assert.deepEqual(prepare.permissions, { contents: 'read' });
+    assert.deepEqual(Object.keys(prepare.jobs), ['assemble']);
+    const assemble = prepare.jobs.assemble;
+    assert.equal(assemble.permissions, undefined);
+    assert.equal(assemble.environment, undefined);
+    assert.ok(!/secrets\.|publish\b|git push/i.test(JSON.stringify(prepare)));
+    assert.equal(assemble.steps.at(-2).run, 'node scripts/release-prepare.js');
+    assert.equal(assemble.steps.at(-1).with.name, 'release-candidate');
+    for (const step of assemble.steps) {
+        assert.equal(step['continue-on-error'], undefined);
+        assert.equal(step.if, undefined);
+        if (step.uses) assert.match(step.uses, /^actions\/[\w-]+@[0-9a-f]{40}$/);
+    }
+});
+
+test('a candidate cannot change dependencies, downgrade or reuse release notes', () => {
+    const { checkVersion, notes } = require('./release-prepare');
+    const before = { version: '2.0.0' };
+    const after = { version: '2.0.1' };
+    const lock = { ...before, packages: { '': before } };
+    const next = { ...after, packages: { '': after } };
+    assert.equal(checkVersion(before, after, lock, next), '2.0.1');
+    assert.throws(() => checkVersion(before, before, lock, lock));
+    assert.throws(() => checkVersion(after, before, next, lock));
+    assert.throws(() => checkVersion(before, after, lock, { ...next, extra: 'package' }));
+    assert.throws(() => checkVersion(before, { ...after, main: 'new.js' }, lock, next));
+    const entry = '## [2.0.1]\n* Useful change\n';
+    const log = '## [Unreleased]\n' + entry + '\n## [2.0.0]\n* Previous\n';
+    assert.equal(notes(log, '2.0.1'), entry);
+    assert.throws(() => notes(log, '2.0.2'));
+    assert.throws(() => notes(log + entry, '2.0.1'));
+    assert.throws(() => notes(log.replace('* Useful change', ''), '2.0.1'));
+});
+
+test('release evidence requires the full platform matrix', () => {
+    const { validateReports, matrix } = require('./release-prepare');
+    assert.deepEqual(matrix, { linux: ['smoke', 'editor', '316', '319', '328'], win32: ['smoke', 'editor', '316'] });
+    const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'ct-missing-'));
+    try {
+        assert.throws(() => validateReports(dir, {}), /host-smoke-ubuntu-latest/);
+    } finally {
+        fs.rmdirSync(dir);
+    }
+});

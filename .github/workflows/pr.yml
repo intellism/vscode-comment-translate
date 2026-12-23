@@ -13,9 +13,9 @@ on:
         type: string
         required: false
       suite:
-        description: Installed VSIX scenario (all runs all three regression cases)
+        description: Installed VSIX scenario (release requires a version-only commit)
         type: choice
-        options: [smoke, '316', '319', '328', all]
+        options: [smoke, '316', '319', '328', all, release]
         default: smoke
 
 permissions:
@@ -87,7 +87,7 @@ jobs:
           name: checked-vsix
           path: ${{ runner.temp }}/comment-translate.vsix
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
       - name: Require all checks to have run
         if: always()
         env:
@@ -101,9 +101,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(inputs.suite == 'all' && '["316","319","328"]' || format('["{0}"]', inputs.suite || 'smoke')) }}
+        suite: ${{ fromJSON(inputs.suite == 'release' && '["smoke","editor","316","319","328"]' || inputs.suite == 'all' && '["316","319","328"]' || format('["{0}"]', inputs.suite || 'smoke')) }}
         os: [ubuntu-latest]
-        include: ${{ fromJSON((inputs.suite == '316' || inputs.suite == 'all') && '[{"suite":"316","os":"windows-latest"}]' || '[]') }}
+        include: ${{ fromJSON(inputs.suite == 'release' && '[{"suite":"316","os":"windows-latest"},{"suite":"smoke","os":"windows-latest"},{"suite":"editor","os":"windows-latest"}]' || (inputs.suite == '316' || inputs.suite == 'all') && '[{"suite":"316","os":"windows-latest"}]' || '[]') }}
     name: VS Code / ${{ matrix.suite }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
@@ -167,3 +167,13 @@ jobs:
         run: |
           echo "build=$BUILD desktop=$HOST"
           test "$BUILD" = success && test "$HOST" = success
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'release'
+    needs: [build, verify]
+    uses: ./.github/workflows/release-prepare.yml
+    with:
+      revision: ${{ inputs.revision }}
+      digest: ${{ needs.build.outputs.digest }}
+      tree: ${{ needs.build.outputs.tree }}
+      parents: ${{ needs.build.outputs.parents }}
