@@ -1,5 +1,5 @@
 
-import { workspace, window, QuickPickItem, ThemeIcon, commands, MarkdownString, Disposable } from 'vscode';
+import { workspace, window, QuickPickItem, ThemeIcon, commands, MarkdownString, Disposable, ConfigurationTarget } from 'vscode';
 import { translateExtensionProvider } from './translate/manager';
 import { LANGS } from './lang';
 
@@ -131,6 +131,16 @@ export function getConfig<T>(key: string, defaultValue?: T): T {
         value = defaultValue;
     }
     return value;
+}
+
+/**
+ * Save a personal preference to user settings.
+ * A value already set in the workspace overrides user settings, so update it in place. Otherwise the change would have no effect.
+ */
+export async function updateConfig(key: string, value: unknown) {
+    const configuration = getConfiguration();
+    const overridden = configuration.inspect(key)?.workspaceValue !== undefined;
+    await configuration.update(key, value, overridden ? ConfigurationTarget.Workspace : ConfigurationTarget.Global);
 }
 
 export function onConfigChange<T>(key: string, callback: (newValue: T) => void, thisArgs?: any, disposables?: Disposable[]) {
